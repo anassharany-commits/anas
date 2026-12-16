@@ -1,0 +1,7 @@
+// ضع هنا معرّف عميل OAuth الخاص بتطبيق iOS من Google Cloud Console.
+// مثال: 1234567890-abcdefg.apps.googleusercontent.com
+GOOGLE_CLIENT_ID = YOUR_CLIENT_ID.apps.googleusercontent.com
+
+// المعرّف المعكوس (يظهر في ملف التنزيل من Google Cloud باسم REVERSED_CLIENT_ID)
+// مثال: com.googleusercontent.apps.1234567890-abcdefg
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.YOUR_CLIENT_ID

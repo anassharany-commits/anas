@@ -1,0 +1,9 @@
+# ملفات يولّدها Xcode / XcodeGen
+*.xcodeproj/
+*.xcworkspace/
+DailyLedger/Info.plist
+build/
+DerivedData/
+xcuserdata/
+*.ipa
+.DS_Store
