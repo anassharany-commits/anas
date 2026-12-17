@@ -193,3 +193,22 @@ body.pin-locked .tabbar { visibility: hidden; }
 @keyframes pin-shake { 20%, 60% { transform: translateX(-10px); } 40%, 80% { transform: translateX(10px); } }
 .pin-sheet .pin { padding-top: 4px; }.sheet-wrap.over-lock { z-index: 2100; }
 .toast { z-index: 2200; }
+
+/* نموذج القيد: الأزرار في الأسفل + تنبيه قيود اليوم */
+.sheet-nav.center-title { justify-content: center; }
+.form-actions { position: sticky; bottom: 0; display: flex; gap: 10px; padding: 12px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--bg); }
+.form-actions .btn { flex: 1; justify-content: center; }
+.form-actions .btn:not(.primary) { background: var(--fill); color: var(--text); }
+.day-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); margin: -6px 0 16px;
+  background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--text); font-size: 14px; }
+.day-note .ic { color: var(--warning); flex: none; margin-top: 1px; }
+.day-note.full { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.day-note.full .ic { color: var(--danger); }
+
+/* طلب تعديل/حذف العميل */
+.req-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); margin-bottom: 16px;
+  background: color-mix(in srgb, var(--warning) 16%, transparent); font-size: 14px; }
+.req-note .ic { color: var(--warning); flex: none; margin-top: 1px; }
+.req-note.ready { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.req-note .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.req-note .actions .btn { padding: 7px 12px; font-size: 14px; }

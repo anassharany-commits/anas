@@ -93,9 +93,31 @@ export async function duplicateName(name, exceptId) {
   return (await allClients()).find((c) => c.id !== exceptId && nameKey(c.name) === k)?.name ?? null;
 }
 
+// ---- حماية العميل: التعديل والحذف بطلب ينتظر 48 ساعة ----
+export const CHANGE_WAIT = 48 * 3600 * 1000;
+/** الوقت المتبقي (ms) حتى يصبح الطلب متاحاً، أو 0 إن كان جاهزاً. */
+export const changeLeft = (c) => (c?.lockReq ? Math.max(0, c.lockReq.at + CHANGE_WAIT - Date.now()) : Infinity);
+export const changeReady = (c, type) => c?.lockReq?.type === type && changeLeft(c) === 0;
+
+/** تقديم طلب تعديل أو حذف (طلب واحد فقط في كل مرة). */
+export function requestChange(id, type) {
+  return write(['clients'], (tx) => {
+    const s = tx.objectStore('clients');
+    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c && !c.lockReq) s.put({ ...c, lockReq: { type, at: Date.now() } }); };
+  });
+}
+export function cancelChange(id) {
+  return write(['clients'], (tx) => {
+    const s = tx.objectStore('clients');
+    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c) { const { lockReq, ...rest } = c; s.put(rest); } };
+  });
+}
+
+/** إنشاء عميل جديد، أو تعديله إذا كان طلب التعديل جاهزاً (بعد 48 ساعة). */
 export async function saveClient({ id, name, notes = '' }) {
   const phone = '';
   name = name.replace(/\s+/g, ' ').trim();
+  if (id && !changeReady(await getClient(id), 'edit')) throw new Error('تعديل بيانات العميل يحتاج طلباً ينتظر 48 ساعة.');
   const dup = await duplicateName(name, id);
   if (dup) throw new DuplicateNameError(dup);
   return write(['clients'], (tx) => {
@@ -105,21 +127,23 @@ export async function saveClient({ id, name, notes = '' }) {
     if (id) {
       store.get(id).onsuccess = (e) => {
         const c = e.target.result;
-        if (c) store.put({ ...c, name: name.trim(), phone: phone.trim(), notes: notes.trim(), updatedAt: now });
+        if (!c) return;
+        const { lockReq, ...rest } = c;   // الطلب يُستهلك بعد التعديل
+        store.put({ ...rest, name, phone, notes: notes.trim(), updatedAt: now });
       };
     } else {
-      store.add({ id: cid, name: name.trim(), phone: phone.trim(), notes: notes.trim(), createdAt: now, updatedAt: now });
+      store.add({ id: cid, name, phone, notes: notes.trim(), createdAt: now, updatedAt: now });
     }
     return cid;
   });
 }
-
 /** سجل الحذف: نسخة من القيد كما كان، مع اسم العميل ووقت الحذف. لا يُمسح أبداً. */
 const logDeleted = (tx, entry, clientName, now, reason) =>
   tx.objectStore('deleted').put({ ...entry, clientName: clientName || '', deletedAt: now, reason });
 
-/** حذف العميل وكل قيوده في معاملة واحدة (وتسجيل كل قيد محذوف). */
-export function deleteClient(id) {
+/** حذف العميل وكل قيوده (يتطلب طلب حذف جاهزاً)، مع تسجيل كل قيد محذوف. */
+export async function deleteClient(id) {
+  if (!changeReady(await getClient(id), 'delete')) throw new Error('حذف العميل يحتاج طلباً ينتظر 48 ساعة.');
   return write(['clients', 'entries', 'deleted'], (tx) => {
     const now = Date.now();
     tx.objectStore('clients').get(id).onsuccess = (ev) => {
@@ -135,10 +159,14 @@ export function deleteClient(id) {
     };
   });
 }
-
 // ---- القيود ----
-/** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط. */
-export function addEntry({ clientId, date, qty, amount, note = '' }) {
+/** الحد الأقصى لقيود العميل الواحد في اليوم الواحد. */
+export const DAILY_LIMIT = 5;
+
+/** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
+export async function addEntry({ clientId, date, qty, amount, note = '' }) {
+  const sameDay = (await entriesFor(clientId)).filter((e) => e.date === date).length;
+  if (sameDay >= DAILY_LIMIT) throw new Error(`لا يمكن إضافة أكثر من ${DAILY_LIMIT} قيود للعميل في اليوم.`);
   return write(['entries', 'clients'], (tx) => {
     const now = Date.now();
     tx.objectStore('entries').add({ id: uuid(), clientId, date, qty: Math.round(qty * 100) / 100,
@@ -188,6 +216,7 @@ export async function makeSnapshot() {
       .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
       .map((c) => ({
         id: c.id.toUpperCase(), name: c.name, phone: '', notes: c.notes,   // الحقل باقٍ فارغاً للتوافق مع صيغة النسخة
+        ...(c.lockReq ? { changeRequest: { type: c.lockReq.type, requestedAt: iso(c.lockReq.at) } } : {}),
         createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt),
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
@@ -243,7 +272,8 @@ export async function restoreSnapshot(snapshot) {
     cs.clear(); es.clear();
     for (const c of snapshot.clients) {
       const cid = String(c.id).toLowerCase();
-      cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '',
+      const req = c.changeRequest && Date.parse(c.changeRequest.requestedAt) ? { lockReq: { type: c.changeRequest.type === 'delete' ? 'delete' : 'edit', at: Date.parse(c.changeRequest.requestedAt) } } : {};
+      cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '', ...req,
         createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() });
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;

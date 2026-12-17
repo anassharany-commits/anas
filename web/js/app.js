@@ -10,7 +10,9 @@ import { esc, money, num, pct, parseNumber, settings, CURRENCIES, today, fmtDate
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const ui = { search: '', sort: 'recent', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
+/** ترتيب العملاء: أبجدي افتراضياً ويعود أبجدياً عند كل فتح للتطبيق. */
+const SORTS = { name: 'أبجدي', count: 'عدد القيود', qty: 'الكمية', amount: 'المبلغ', recent: 'آخر تحديث' };
+const ui = { search: '', sort: 'name', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
   from: rep.currentRange('month').from, to: today(), day: today() };   // الفترة المحددة: من بداية الشهر حتى اليوم
 let data = { clients: [], entries: [], byId: new Map() };
 let lastRoute = '';
@@ -74,10 +76,9 @@ function vClients() {
     return navBar({ title: 'العملاء' }) + empty('users', 'ابدأ بإضافة أول عميل', 'سجّل يوميات وحسابات كل عميل في مكان واحد، حتى دون إنترنت.',
       `<button class="btn primary" data-act="newClient">${icon('plus', 18)} إضافة عميل</button>`);
   }
-  const sortLabels = { recent: 'آخر نشاط', name: 'الاسم', amount: 'مبلغ الشهر' };
   return navBar({
     title: 'العملاء',
-    actions: `<button class="nav-btn" data-act="cycleSort" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${sortLabels[ui.sort]}</span></button>
+    actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[ui.sort]}</span></button>
               <button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>`,
   }) + `
   <div class="page">
@@ -92,22 +93,32 @@ function renderClientList() {
   const month = rep.currentRange('month');
   const q = ui.search.trim();
   let list = data.clients.filter((c) => !q || c.name.includes(q));
-  const totals = new Map(), last = new Map(), counts = new Map();
+  const totals = new Map(), last = new Map(), counts = new Map(), qty = new Map(), amount = new Map();
+  const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
   for (const e of data.entries) {
-    if (e.date >= month.from && e.date < month.to) totals.set(e.clientId, (totals.get(e.clientId) || 0) + e.amount);
+    if (e.date >= month.from && e.date < month.to) add(totals, e.clientId, e.amount);
     if (!last.has(e.clientId) || e.date > last.get(e.clientId)) last.set(e.clientId, e.date);
-    counts.set(e.clientId, (counts.get(e.clientId) || 0) + 1);
+    add(counts, e.clientId, 1); add(qty, e.clientId, e.qty); add(amount, e.clientId, e.amount);
   }
-  if (ui.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-  else if (ui.sort === 'amount') list.sort((a, b) => (totals.get(b.id) || 0) - (totals.get(a.id) || 0));
-  else list.sort((a, b) => b.updatedAt - a.updatedAt);
+  // أبجدي دائماً، وعند التساوي في الخيارات الأخرى يبقى الترتيب أبجدياً.
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
+  const desc = (m) => (a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b);
+  list.sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
+    recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
+  // العمود الأيسر يعرض القيمة التي رُتّب بها
+  const endCol = (c) => ({
+    count: [num(counts.get(c.id) || 0), 'قيد'],
+    qty: [num(qty.get(c.id) || 0), 'إجمالي الكمية'],
+    amount: [money(amount.get(c.id) || 0), 'الإجمالي'],
+    recent: [relTime(c.updatedAt), 'آخر تحديث'],
+  }[ui.sort] || [money(totals.get(c.id) || 0), 'هذا الشهر']);
 
   box.innerHTML = list.length ? `<div class="group">${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
       <span class="avatar">${esc([...c.name][0] || '؟')}</span>
       <span class="grow"><span class="title">${esc(c.name)}</span>
         <span class="muted xs">${last.has(c.id) ? `آخر قيد: ${fmtDate(last.get(c.id), { day: 'numeric', month: 'short' })} · ${num(counts.get(c.id))} قيد` : 'لا توجد قيود'}</span></span>
-      <span class="end-col"><b class="mono">${money(totals.get(c.id) || 0)}</b><span class="muted xs">هذا الشهر</span></span>
+      <span class="end-col"><b class="mono">${endCol(c)[0]}</b><span class="muted xs">${endCol(c)[1]}</span></span>
       ${icon('forward', 16, 'chev')}
     </a>`).join('')}</div>`
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
@@ -140,6 +151,7 @@ function vClient(id) {
     actions: `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>`,
   }) + `
   <div class="page with-bottom">
+    ${requestBanner(c)}
     <div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>
     <a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>
     ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
@@ -369,9 +381,10 @@ function syncBoxHtml() {
   return `
     <div class="row"><span class="tone-${tone}">${icon(ic, 20)}</span><span class="grow">${esc(label)}${sync.state.message ? `<span class="muted xs">${esc(sync.state.message)}</span>` : ''}</span></div>
     <div class="row"><span class="grow">الاتصال</span><span class="muted">${navigator.onLine ? 'متصل' : 'غير متصل'}</span></div>
-    <div class="row"><span class="grow">آخر نسخة محلية</span><span class="muted">${relTime(sync.state.lastLocal)}</span></div>
+    <div class="row"><span class="grow">التلقائي</span><span class="muted">مرة واحدة يومياً</span></div>
+    <div class="row"><span class="grow">آخر نسخة احتياطية</span><span class="muted">${relTime(sync.state.lastLocal)}</span></div>
     <div class="row"><span class="grow">آخر رفع إلى Drive</span><span class="muted">${relTime(sync.state.lastCloud)}</span></div>
-    ${sync.state.pending ? `<div class="row tone-warning">${icon('clock', 18)}<span class="grow">توجد تعديلات بانتظار الرفع</span></div>` : ''}
+    ${sync.state.dirty ? `<div class="row tone-accent">${icon('clock', 18)}<span class="grow">توجد تعديلات بعد آخر نسخة<span class="muted xs">تُنسخ تلقائياً غداً، أو اضغط «نسخ احتياطي الآن».</span></span></div>` : ''}
     <button class="row link" data-act="backupNow">${icon('refresh', 18)}<span class="grow">نسخ احتياطي الآن</span></button>`;
 }
 
@@ -530,11 +543,17 @@ function clientForm(client) {
         el['name'].focus();
         return;
       }
+      const name = el['name'].value.replace(/\s+/g, ' ').trim();
+      const sure = client
+        ? await confirmBox('حفظ التعديل؟', `سيُستبدل الاسم والملاحظات بالبيانات الجديدة، ولا يمكن الرجوع للبيانات القديمة.\nبعد الحفظ يُقفل العميل من جديد، وأي تعديل آخر يحتاج طلباً جديداً ينتظر 48 ساعة.`, 'حفظ التعديل', true)
+        : await confirmBox(`إنشاء العميل «${name}»؟`, `تأكد من الاسم قبل الإنشاء.\n🔒 بعد الإنشاء لا يمكن تعديل بيانات العميل أو حذفه إلا بطلب، ويصبح متاحاً بعد 48 ساعة من الطلب.`, 'إنشاء العميل');
+      if (!sure) return;
       let id;
-      try { id = await db.saveClient({ id: client?.id, name: el['name'].value, notes: el['notes'].value }); }
+      try { id = await db.saveClient({ id: client?.id, name, notes: el['notes'].value }); }
       catch (err) { er.textContent = err.message; er.hidden = false; return; }   // حماية إضافية من قاعدة البيانات
       close();
-      if (!client) go(`#/c/${encodeURIComponent(id)}`);
+      if (!client) { go(`#/c/${encodeURIComponent(id)}`); toast('أُنشئ العميل', 'ok'); }
+      else toast('حُفظ التعديل', 'ok');
     };
   });
 }
@@ -578,12 +597,13 @@ function mountCalendar(box, input, min) {
 function entryForm(client) {
   const min = today();
   sheet(`<form class="form" novalidate>
-    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>قيد جديد — ${esc(client.name)}</b><button class="nav-btn strong">حفظ</button></div>
+    <div class="sheet-nav center-title"><b>قيد جديد — ${esc(client.name)}</b></div>
     <div class="group">
       <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(min)}</b></button>
       <div class="cal" data-cal hidden></div>
       <input name="date" type="hidden" value="${min}">
     </div>
+    <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
       <label class="field"><span>الكمية</span><input name="qty" inputmode="decimal" placeholder="0" autocomplete="off"></label>
@@ -591,15 +611,31 @@ function entryForm(client) {
     </div>
     <div class="sec-head"><span>ملاحظات</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <div class="group"><label class="field"><span>إضافة قيد آخر بعد الحفظ</span><input name="again" type="checkbox" class="switch"></label></div>
-    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط.</p>
-    <p class="err" hidden></p></form>`, (w, close) => {
-    const f = $('form', w), err = $('.err', w);
+    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط. الحد ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.</p>
+    <p class="err" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn primary" data-save>حفظ القيد</button>
+      <button type="button" class="btn" data-close>إلغاء</button>
+    </div></form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), save = $('[data-save]', w);
     $('[data-close]', w).onclick = close;
     const cal = $('[data-cal]', w);
     mountCalendar(cal, f.date, min);
     $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
-    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; });
+    // تنبيه من القيد الثاني في نفس اليوم، ومنع بعد الحد اليومي.
+    const sameDay = () => data.entries.filter((e) => e.clientId === client.id && e.date === f.date.value);
+    const refreshDay = () => {
+      const n = sameDay().length, full = n >= db.DAILY_LIMIT;
+      const prev = n === 1 ? 'يوجد قيد سابق' : n === 2 ? 'يوجد قيدان سابقان' : `يوجد ${num(n)} قيود سابقة`;
+      note.hidden = !n;
+      note.className = `day-note ${full ? 'full' : ''}`;
+      note.innerHTML = !n ? '' : full
+        ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(db.DAILY_LIMIT)} قيود لهذا العميل في ${esc(fmtDate(f.date.value))}. اختر يوماً آخر.</span>`
+        : `${icon('alert', 18)}<span><b>تنبيه:</b> ${prev} لهذا العميل في نفس اليوم. هذا القيد رقم ${num(n + 1)} من ${num(db.DAILY_LIMIT)}.</span>`;
+      save.disabled = full;
+    };
+    refreshDay();
+    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDay(); });
     setTimeout(() => f.qty.focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
@@ -611,11 +647,12 @@ function entryForm(client) {
       if (qty == null) return fail('الكمية غير صالحة');
       if (amount == null) return fail('المبلغ غير صالح');
       if (!qty && !amount && !note) return fail('أدخل كمية أو مبلغاً أو ملاحظة');
-      await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note });
-      if (f.again.checked) {
-        f.qty.value = ''; f.amount.value = ''; f.note.value = ''; f.qty.focus();
-        toast('حُفظ القيد', 'ok');
-      } else close();
+      if (sameDay().length >= db.DAILY_LIMIT) { refreshDay(); return fail(`لا يمكن إضافة أكثر من ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.`); }
+      save.disabled = true;
+      try { await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note }); }
+      catch (ex) { save.disabled = false; return fail(ex.message); }
+      close();
+      toast('حُفظ القيد', 'ok');
     };
   });
 }
@@ -684,6 +721,62 @@ async function pinForgot() {
   try { auth.signIn({ chooseAccount: true }); } catch (e) { toast(e.message, 'bad'); }
 }
 
+// ---------------------------------------------------------------- طلبات تعديل/حذف العميل (48 ساعة)
+const fmtLeft = (ms) => {
+  const total = Math.ceil(ms / 60e3), h = Math.floor(total / 60), m = total % 60;
+  return h ? `${num(h)} ساعة${m ? ` و${num(m)} دقيقة` : ''}` : `${num(Math.max(1, m))} دقيقة`;
+};
+
+async function requestChange(c, type) {
+  const n = data.entries.filter((e) => e.clientId === c.id).length;
+  const ok = type === 'delete'
+    ? await confirmBox(`طلب حذف «${c.name}»؟`,
+      `⚠️ تحذير: بعد انتهاء المهلة يمكنك حذف العميل وكل قيوده (${num(n)} قيد) نهائياً، وتُفقد هذه البيانات ولا يمكن استعادتها.\nيصبح الحذف متاحاً بعد 48 ساعة من الآن، ويمكنك إلغاء الطلب قبل ذلك.`, 'تقديم الطلب', true)
+    : await confirmBox(`طلب تعديل بيانات «${c.name}»؟`,
+      `يصبح تعديل الاسم والملاحظات متاحاً بعد 48 ساعة من الآن.\n⚠️ التعديل يستبدل البيانات الحالية ولا يمكن الرجوع للبيانات القديمة. يمكنك إلغاء الطلب قبل انتهاء المهلة.`, 'تقديم الطلب');
+  if (!ok) return;
+  await db.requestChange(c.id, type);
+  toast(`قُدّم الطلب — متاح بعد 48 ساعة`, 'ok');
+}
+
+async function cancelChange(c) {
+  if (!(await confirmBox('إلغاء الطلب؟', 'إذا احتجت التعديل أو الحذف لاحقاً ستبدأ مهلة 48 ساعة جديدة.', 'إلغاء الطلب'))) return;
+  await db.cancelChange(c.id);
+  toast('أُلغي الطلب');
+}
+
+async function deleteClientNow(c) {
+  const n = data.entries.filter((e) => e.clientId === c.id).length;
+  if (!(await confirmBox(`حذف «${c.name}» نهائياً؟`, `⚠️ سيُحذف العميل و${num(n)} قيداً، وتُفقد هذه البيانات ولا يمكن استعادتها بعد الحذف.\nستظهر القيود في التقارير أنها حُذفت مع تفاصيلها.`, 'حذف نهائياً', true))) return;
+  try { await db.deleteClient(c.id); go('#/'); toast('حُذف العميل'); } catch (e) { toast(e.message, 'bad'); }
+}
+
+/** شريط الطلب القائم في صفحة العميل (مع عدّاد تنازلي). */
+function requestBanner(c) {
+  const r = c.lockReq;
+  if (!r) return '';
+  const left = db.changeLeft(c), what = r.type === 'edit' ? 'تعديل البيانات' : 'حذف العميل';
+  return left > 0
+    ? `<div class="req-note">${icon('hourglass', 18)}<div><b>طلب ${what} قيد الانتظار</b><br>
+        <span class="sm">يصبح متاحاً بعد <b data-until="${r.at + db.CHANGE_WAIT}">${fmtLeft(left)}</b>.</span>
+        <div class="actions"><button class="btn" data-act="reqCancel" data-id="${c.id}">إلغاء الطلب</button></div></div></div>`
+    : `<div class="req-note ready">${icon('alert', 18)}<div><b>طلب ${what} متاح الآن</b><br>
+        <span class="sm">${r.type === 'edit' ? 'يمكنك تعديل الاسم والملاحظات مرة واحدة.' : '⚠️ الحذف نهائي وتُفقد كل بيانات العميل وقيوده.'}</span>
+        <div class="actions">${r.type === 'edit'
+          ? `<button class="btn primary" data-act="reqEdit" data-id="${c.id}">تعديل البيانات</button>`
+          : `<button class="btn danger" data-act="reqDelete" data-id="${c.id}">حذف العميل نهائياً</button>`}
+          <button class="btn" data-act="reqCancel" data-id="${c.id}">إلغاء الطلب</button></div></div></div>`;
+}
+// تحديث العدّاد كل دقيقة، وإعادة العرض عند انتهاء المهلة.
+setInterval(() => {
+  const els = document.querySelectorAll('[data-until]');
+  for (const el of els) {
+    const left = Number(el.dataset.until) - Date.now();
+    if (left <= 0) { render(); return; }
+    el.textContent = fmtLeft(left);
+  }
+}, 30000);
+
 // ---------------------------------------------------------------- الإجراءات
 async function shareOrDownload(name, text, type) {
   const file = new File([text], name, { type });
@@ -704,23 +797,29 @@ async function doRestore(fn) {
 
 const actions = {
   newClient: () => clientForm(null),
-  cycleSort: () => { ui.sort = { recent: 'name', name: 'amount', amount: 'recent' }[ui.sort]; render(); },
+  sortMenu: () => actionMenu(Object.entries(SORTS).map(([v, l]) => ({
+    label: `${ui.sort === v ? '✓ ' : ''}${l}`, run: () => { ui.sort = v; render(); },
+  }))),
   seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); },
   newEntry: (el) => entryForm(data.byId.get(el.dataset.id)),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(data.byId.get(e.clientId), e); },
   clientMenu: (el) => {
     const c = data.byId.get(el.dataset.id);
-    const items = [
-      { label: 'تعديل البيانات', icon: 'edit', run: () => clientForm(c) },
+    const r = c.lockReq;
+    const items = !r ? [
+      { label: 'طلب تعديل البيانات', icon: 'edit', run: () => requestChange(c, 'edit') },
+      { label: 'طلب حذف العميل', icon: 'trash', danger: true, run: () => requestChange(c, 'delete') },
+    ] : [
+      ...(db.changeLeft(c) === 0 ? [r.type === 'edit'
+        ? { label: 'تعديل البيانات الآن', icon: 'edit', run: () => clientForm(c) }
+        : { label: 'حذف العميل نهائياً', icon: 'trash', danger: true, run: () => deleteClientNow(c) }] : []),
+      { label: `إلغاء طلب ${r.type === 'edit' ? 'التعديل' : 'الحذف'}`, icon: 'x', run: () => cancelChange(c) },
     ];
-    items.push({ label: 'حذف العميل', icon: 'trash', danger: true, run: async () => {
-      const n = data.entries.filter((e) => e.clientId === c.id).length;
-      if (await confirmBox(`حذف ${c.name} وكل قيوده نهائياً؟`, `⚠️ سيُحذف ${num(n)} قيداً ولا يمكن استعادتها بعد الحذف.\nستظهر في التقارير أنها حُذفت مع تفاصيلها.`, 'حذف نهائياً', true)) {
-        await db.deleteClient(c.id); go('#/'); toast('حُذف العميل');
-      }
-    } });
     actionMenu(items);
   },
+  reqEdit: (el) => clientForm(data.byId.get(el.dataset.id)),
+  reqDelete: (el) => deleteClientNow(data.byId.get(el.dataset.id)),
+  reqCancel: (el) => cancelChange(data.byId.get(el.dataset.id)),
   shareMenu: (el) => actionMenu([
     { label: 'مشاركة كصورة', icon: 'share', run: () => actions.shareImage(el) },
     { label: 'تصدير ملف Excel (CSV)', icon: 'file', run: () => actions.exportCsv(el) },
@@ -747,9 +846,14 @@ const actions = {
   },
   signIn: () => { try { auth.signIn(); } catch (e) { toast(e.message, 'bad'); } },
   signInSilent: () => auth.signIn({ silent: true }),
-  backupNow: () => sync.backupNow(),
+  backupNow: async () => {
+    await sync.backupNow();
+    const s = sync.state.status;
+    if (s === 'needsAuth' && navigator.onLine) { try { auth.signIn({ silent: true }); } catch { /* يبقى الزر */ } return; }
+    toast(s === 'synced' || s === 'scheduled' ? 'تم النسخ الاحتياطي ✓' : sync.STATUS[s][0], s === 'synced' ? 'ok' : '');
+  },
   logout: async () => {
-    const warn = sync.state.pending ? ' توجد تعديلات لم تُرفع بعد إلى Drive، وسترتفع عند دخولك القادم.' : '';
+    const warn = sync.state.unsaved ? ' توجد تعديلات لم تُنسخ بعد إلى Drive، وتُنسخ عند دخولك القادم. للأمان اضغط «نسخ احتياطي الآن» قبل الخروج.' : '';
     if (!(await confirmBox('تسجيل الخروج؟', 'تبقى بياناتك محفوظة على هذا الجهاز، وتظهر عند الدخول مرة أخرى.' + warn, 'تسجيل الخروج', true))) return;
     auth.forgetToken();
     acct.signOut();
@@ -868,7 +972,7 @@ async function boot() {
   await sync.reconcile();
 
   // جلسة Google منتهية (تدوم ساعة) وهناك ما ينتظر الرفع: تجديد صامت مرة واحدة لكل فتح.
-  if (auth.linked && !auth.token && navigator.onLine && sync.state.pending && !sessionStorage.getItem('auth.triedSilent')) {
+  if (auth.linked && !auth.token && navigator.onLine && sync.state.status === 'needsAuth' && !sessionStorage.getItem('auth.triedSilent')) {
     sessionStorage.setItem('auth.triedSilent', '1');
     try { auth.signIn({ silent: true }); return; } catch { /* نكمل دون تجديد */ }
   }

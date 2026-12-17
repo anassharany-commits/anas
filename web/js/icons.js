@@ -23,6 +23,8 @@ const P = {
   'cloud-x': '<path d="M7 18a4.6 4.6 0 0 1-.6-9.2A6 6 0 0 1 18 9a4.5 4.5 0 0 1-1 9H7z"/><path d="m10 11 4 4M14 11l-4 4"/>',
   'user-exclamation': '<circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4M19 14v4M19 21v.01"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>',
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17v.01"/>',
+  hourglass: '<path d="M6 2h12M6 22h12M7 2v4a5 5 0 0 0 10 0V2M7 22v-4a5 5 0 0 1 10 0v4"/>',
   history: '<path d="M12 8v4l2 2"/><path d="M3.05 11a9 9 0 1 1 .5 4M3 4v5h5"/>',
   download: '<path d="M12 4v12M8 12l4 4 4-4M5 20h14"/>',
   upload: '<path d="M12 20V8M8 12l4-4 4 4M5 4h14"/>',
