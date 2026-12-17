@@ -157,3 +157,15 @@ body.auth-mode .tabbar { display: none; }
 .share-img { background: var(--accent-bg) !important; color: var(--accent) !important; font-weight: 600; }
 .report-preview { display: block; width: 100%; max-height: 62vh; object-fit: contain; border-radius: 12px; margin: 4px 0 14px; background: #f2f2f7; }
 .sheet .btn + .foot { margin-top: 10px; }
+
+/* تقويم القيد: الأيام الفائتة رمادية وغير قابلة للاختيار */
+.cal { padding: 4px 12px 12px; border-top: .5px solid var(--sep); }
+.cal-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 8px; }
+.cal-head .nav-btn { font-size: 26px; line-height: 1; padding: 4px 12px; }
+.cal-head .nav-btn:disabled { color: var(--muted); opacity: .35; cursor: default; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.cal-wd { font-size: 12px; color: var(--muted); padding-bottom: 4px; }
+.cal-day { aspect-ratio: 1; border: 0; border-radius: 50%; background: none; color: var(--text); font-size: 17px; cursor: pointer; }
+.cal-day.today { color: var(--accent); font-weight: 700; }
+.cal-day.on { background: var(--accent); color: #fff; font-weight: 700; }
+.cal-day:disabled { color: var(--muted); opacity: .35; cursor: not-allowed; }

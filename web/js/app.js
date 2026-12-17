@@ -517,12 +517,51 @@ function clientForm(client) {
   });
 }
 
+/**
+ * تقويم خاص (بدل منتقي iOS الذي لا يُعطّل الأيام الفائتة):
+ * الأيام قبل min رمادية ولا يمكن الضغط عليها. يكتب القيمة في الحقل المخفي input.
+ */
+function mountCalendar(box, input, min) {
+  const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  let view = parse(input.value); view.setDate(1);
+  const minMonth = parse(min); minMonth.setDate(1);
+  const loc = `ar-u-ca-gregory-nu-${settings.digits}`;
+  const days = [...Array(7)].map((_, i) => new Date(2024, 0, 7 + ((settings.weekStart + i) % 7)).toLocaleDateString(loc, { weekday: 'narrow' }));
+  const draw = () => {
+    const y = view.getFullYear(), m = view.getMonth();
+    const lead = (new Date(y, m, 1).getDay() - settings.weekStart + 7) % 7;
+    const count = new Date(y, m + 1, 0).getDate();
+    const cells = [...Array(lead)].map(() => '<span></span>');
+    for (let d = 1; d <= count; d++) {
+      const v = ymdOf(new Date(y, m, d));
+      const past = v < min;
+      cells.push(`<button type="button" class="cal-day${v === input.value ? ' on' : ''}${v === min ? ' today' : ''}" data-day="${v}" ${past ? 'disabled aria-disabled="true"' : ''}>${num(d)}</button>`);
+    }
+    box.innerHTML = `<div class="cal-head">
+        <button type="button" class="nav-btn" data-m="-1" ${view <= minMonth ? 'disabled' : ''} aria-label="الشهر السابق">›</button>
+        <b>${view.toLocaleDateString(loc, { month: 'long', year: 'numeric' })}</b>
+        <button type="button" class="nav-btn" data-m="1" aria-label="الشهر التالي">‹</button></div>
+      <div class="cal-grid">${days.map((d) => `<span class="cal-wd">${d}</span>`).join('')}${cells.join('')}</div>`;
+  };
+  box.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.m) { view = new Date(view.getFullYear(), view.getMonth() + Number(b.dataset.m), 1); draw(); return; }
+    if (b.dataset.day && b.dataset.day >= min) { input.value = b.dataset.day; input.dispatchEvent(new Event('change', { bubbles: true })); draw(); }
+  };
+  draw();
+}
+
 /** قيد جديد فقط: القيد بعد حفظه لا يُعدَّل، والتاريخ لا يكون قبل اليوم. */
 function entryForm(client) {
   const min = today();
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>قيد جديد — ${esc(client.name)}</b><button class="nav-btn strong">حفظ</button></div>
-    <div class="group"><label class="field"><span>التاريخ</span><input name="date" type="date" value="${min}" min="${min}" max="2100-12-31" required></label></div>
+    <div class="group">
+      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(min)}</b></button>
+      <div class="cal" data-cal hidden></div>
+      <input name="date" type="hidden" value="${min}">
+    </div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
       <label class="field"><span>الكمية</span><input name="qty" inputmode="decimal" placeholder="0" autocomplete="off"></label>
@@ -535,6 +574,10 @@ function entryForm(client) {
     <p class="err" hidden></p></form>`, (w, close) => {
     const f = $('form', w), err = $('.err', w);
     $('[data-close]', w).onclick = close;
+    const cal = $('[data-cal]', w);
+    mountCalendar(cal, f.date, min);
+    $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
+    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; });
     setTimeout(() => f.qty.focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
