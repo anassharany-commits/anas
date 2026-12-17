@@ -88,7 +88,7 @@ export function label(s, period, short = false) {
 export function csv(list, period, title, deleted = []) {
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
   const rows = [[title], ['الفترة', 'من', 'إلى', 'عدد القيود', 'أيام النشاط', 'إجمالي الكمية', 'إجمالي المبلغ', 'متوسط يوم النشاط']];
-  for (const s of [...list].reverse()) {
+  for (const s of [...list].reverse().filter((x) => x.count)) {   // بدون الفترات الخالية
     rows.push([label(s, period), s.from, ymd(addDays(parseYmd(s.to), -1)), s.count, s.days, s.qty,
       (s.amount / 100).toFixed(2), (s.avgPerDay / 100).toFixed(2)]);
   }

@@ -20,7 +20,7 @@ let lastRoute = '';
 // ---------------------------------------------------------------- التنقل
 function route() {
   const [, name = '', id = ''] = (location.hash || '#/').split('/');
-  return { name: name || 'clients', id: decodeURIComponent(id) };
+  return { name: name || 'home', id: decodeURIComponent(id) };
 }
 const go = (hash) => { location.hash = hash; };
 
@@ -33,8 +33,9 @@ async function render() {
   await load();
   const r = route();
   const key = r.name + '/' + r.id;
-  const views = { clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore };
-  view.innerHTML = (views[r.name] || vClients)(r.id);
+  const views = { home: vHome, clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore };
+  view.innerHTML = (views[r.name] || vHome)(r.id);
+  document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
   const tab = { c: 'clients', restore: 'settings' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
@@ -124,10 +125,58 @@ function renderClientList() {
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
 }
 
+// ---------------------------------------------------------------- الصفحة الرئيسية
+function vHome() {
+  const now = new Date(), t = today(), m = rep.currentRange('month');
+  const s = acct.current();
+  const first = (s?.name || '').trim().split(/\s+/)[0];
+  const greet = now.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
+  const day = rep.summarize(data.entries, t, ymdOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)));
+  const month = rep.summarize(data.entries, m.from, m.to);
+  const active = new Set(data.entries.filter((e) => e.date === t).map((e) => e.clientId)).size;
+  return `
+  <div class="home">
+    <header class="home-top">
+      ${syncBadge()}
+      <a class="nav-btn" href="#/settings" aria-label="الإعدادات">${icon('settings', 24)}</a>
+    </header>
+    <section class="home-hero">
+      <img class="home-logo" src="icons/icon-192.png" alt="" width="76" height="76">
+      <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''} 👋</p>
+      <p class="home-welcome">مرحباً بك في</p>
+      <h1 class="home-title">سجل يومي</h1>
+      <p class="home-sub">يوميات وحسابات عملائك في مكان واحد</p>
+      <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
+    </section>
+
+    <section class="home-today">
+      <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs">${num(day.count)} قيد · ${num(active)} عميل</span></div>
+      <div class="home-stats">
+        <div><span class="muted xs">مبالغ اليوم</span><b class="mono">${money(day.amount)}</b></div>
+        <div><span class="muted xs">كمية اليوم</span><b class="mono">${num(day.qty)}</b></div>
+        <div><span class="muted xs">هذا الشهر</span><b class="mono">${money(month.amount)}</b></div>
+      </div>
+    </section>
+
+    <nav class="home-tiles" aria-label="الأقسام">
+      <a class="home-tile" href="#/clients">
+        <span class="home-tile-ic blue">${icon('users', 30)}</span>
+        <span class="grow"><b>العملاء</b><span class="muted sm">${data.clients.length ? `${num(data.clients.length)} عميل · سجّل القيود اليومية` : 'ابدأ بإضافة أول عميل'}</span></span>
+        ${icon('forward', 18, 'chev')}
+      </a>
+      <a class="home-tile" href="#/reports">
+        <span class="home-tile-ic green">${icon('chart', 30)}</span>
+        <span class="grow"><b>التقارير</b><span class="muted sm">يومية · أسبوعية · شهرية</span></span>
+        ${icon('forward', 18, 'chev')}
+      </a>
+    </nav>
+  </div>`;
+}
+
 // ---------------------------------------------------------------- صفحة العميل
 function vClient(id) {
   const c = data.byId.get(id);
-  if (!c) return navBar({ back: ['#/', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
+  if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
   const es = data.entries.filter((e) => e.clientId === id);
   const w = rep.currentRange('week'), m = rep.currentRange('month');
   const sw = rep.summarize(es, w.from, w.to), sm = rep.summarize(es, m.from, m.to), sa = rep.summarize(es, '0000', null);
@@ -147,7 +196,7 @@ function vClient(id) {
       </button>`).join('')}</div>`).join('');
 
   return navBar({
-    back: ['#/', 'العملاء'], title: c.name,
+    back: ['#/clients', 'العملاء'], title: c.name,
     actions: `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>`,
   }) + `
   <div class="page with-bottom">
@@ -236,7 +285,7 @@ function vReports(fixedId) {
   }).join('');
 
   const periodTitle = reportPeriodTitle(r);
-  const details = custom && unit === 'day' ? [...list].reverse().filter((s) => s.count) : [...list].reverse();
+  const details = [...list].reverse().filter((s) => s.count);   // الفترات الخالية من القيود لا تُعرض
   const todays = daily ? dayEntries(es) : [];
 
   return navBar({
@@ -311,7 +360,7 @@ function reportImageModel(fixedId) {
     sections.push({ title: `قيود اليوم (${num(t.length)})`, ...cap(t.map((e) => ({
       title: data.byId.get(e.clientId)?.name || '—', sub: `كمية ${num(e.qty)}${e.note ? ` · ${e.note}` : ''}`, value: money(e.amount) }))) });
   } else {
-    const det = (custom && unit === 'day' ? [...list].reverse().filter((s) => s.count) : [...list].reverse());
+    const det = [...list].reverse().filter((s) => s.count);
     sections.push({ title: `التفاصيل حسب ${unit === 'day' ? 'اليوم' : unit === 'week' ? 'الأسبوع' : 'الشهر'}`, ...cap(det.map((s) => ({
       title: rep.label(s, unit), sub: `${num(s.count)} قيد${unit === 'day' ? '' : ` · ${num(s.days)} يوم نشاط`} · كمية ${num(s.qty)}`, value: money(s.amount) }))) });
   }
@@ -748,7 +797,7 @@ async function cancelChange(c) {
 async function deleteClientNow(c) {
   const n = data.entries.filter((e) => e.clientId === c.id).length;
   if (!(await confirmBox(`حذف «${c.name}» نهائياً؟`, `⚠️ سيُحذف العميل و${num(n)} قيداً، وتُفقد هذه البيانات ولا يمكن استعادتها بعد الحذف.\nستظهر القيود في التقارير أنها حُذفت مع تفاصيلها.`, 'حذف نهائياً', true))) return;
-  try { await db.deleteClient(c.id); go('#/'); toast('حُذف العميل'); } catch (e) { toast(e.message, 'bad'); }
+  try { await db.deleteClient(c.id); go('#/clients'); toast('حُذف العميل'); } catch (e) { toast(e.message, 'bad'); }
 }
 
 /** شريط الطلب القائم في صفحة العميل (مع عدّاد تنازلي). */
