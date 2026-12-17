@@ -144,7 +144,7 @@ function vHome() {
       <img class="home-logo" src="icons/icon-192.png" alt="" width="76" height="76">
       <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''} 👋</p>
       <p class="home-welcome">مرحباً بك في</p>
-      <h1 class="home-title">سجل يومي</h1>
+      <h1 class="home-title">تطبيق خاص أبو سعد</h1>
       <p class="home-sub">يوميات وحسابات عملائك في مكان واحد</p>
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>

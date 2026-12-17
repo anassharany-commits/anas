@@ -242,3 +242,4 @@ body.home-mode .tabbar { display: none; }
 .home-tile .muted.sm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-tile .grow { min-width: 0; }
 .home-welcome { margin: 2px 0 0; font-size: 17px; font-weight: 600; }
+.home-title { font-size: clamp(24px, 7.6vw, 34px); white-space: nowrap; }
