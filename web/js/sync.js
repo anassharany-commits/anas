@@ -4,16 +4,19 @@
 import * as db from './db.js';
 import { auth, drive } from './drive.js';
 import { sha256, ymd } from './util.js';
+import { key, filePrefix } from './account.js';
 
-const LATEST = 'ledger-latest.json';
+const FP = filePrefix();
+const LATEST = FP + 'ledger-latest.json';
+const mine = (files) => files.filter((f) => f.name.startsWith(FP + 'ledger-'));
 const ARCHIVE_LIMIT = 60;
 const K = {
   pending: 'sync.pending', lastLocal: 'sync.lastLocal', lastCloud: 'sync.lastCloud',
   localHash: 'sync.localHash', uploadedHash: 'sync.uploadedHash', localEmpty: 'sync.localEmpty',
   pruneDay: 'sync.pruneDay', offered: 'sync.offeredRestore',
 };
-const get = (k) => localStorage.getItem(k);
-const set = (k, v) => v == null ? localStorage.removeItem(k) : localStorage.setItem(k, String(v));
+const get = (k) => localStorage.getItem(key(k));
+const set = (k, v) => v == null ? localStorage.removeItem(key(k)) : localStorage.setItem(key(k), String(v));
 
 let debounce = null, retryTimer = null, uploading = false, again = false, generation = 0, attempt = 0, restoring = false;
 const subs = new Set();
@@ -34,7 +37,7 @@ export const STATUS = {
   synced: ['النسخة السحابية محدّثة', 'cloud-check', 'success', ''],
   offline: ['محفوظ محلياً — بانتظار الاتصال', 'cloud-off', 'warning', 'دون اتصال'],
   needsAuth: ['محفوظ محلياً — اضغط للمزامنة', 'cloud-lock', 'warning', 'اضغط للمزامنة'],
-  notLinked: ['محفوظ محلياً — لم يُربط حساب Google', 'user-exclamation', 'warning', 'غير مرتبط بـ Google'],
+  notLinked: ['محفوظ محلياً — لم تُمنح صلاحية Google Drive', 'user-exclamation', 'warning', 'Drive غير مفعّل'],
   failed: ['فشل الرفع — البيانات آمنة محلياً', 'cloud-x', 'danger', 'فشل الرفع'],
 };
 
@@ -98,7 +101,7 @@ export async function flush() {
   const hash = get(K.localHash);
   try {
     await drive.upload(LATEST, latest.data);
-    await drive.upload(`ledger-${ymd(new Date())}.json`, latest.data);
+    await drive.upload(`${FP}ledger-${ymd(new Date())}.json`, latest.data);
     attempt = 0;
     set(K.lastCloud, Date.now());
     set(K.uploadedHash, hash);
@@ -122,7 +125,7 @@ async function pruneCloud() {
   const day = ymd(new Date());
   if (get(K.pruneDay) === day) return;
   try {
-    const archives = (await drive.list()).filter((f) => f.name !== LATEST).sort((a, b) => b.name.localeCompare(a.name));
+    const archives = mine(await drive.list()).filter((f) => f.name !== LATEST).sort((a, b) => b.name.localeCompare(a.name));
     for (const f of archives.slice(ARCHIVE_LIMIT)) await drive.remove(f.id);
     set(K.pruneDay, day);
   } catch { /* غير حرج */ }
@@ -131,17 +134,17 @@ async function pruneCloud() {
 /** بعد ربط حساب (قد يكون مختلفاً): ننسى ما رُفع سابقاً. */
 export function accountDidChange() {
   for (const k of [K.uploadedHash, K.offered]) set(k, null);
-  localStorage.removeItem('drive.ids');
+  localStorage.removeItem(key('drive.ids'));
   setPending(true);
 }
 
 // ---- الاستعادة ----
-export const cloudBackups = () => drive.list();
+export const cloudBackups = async () => mine(await drive.list());
 
 export async function initialRestoreCandidate() {
   if (!auth.token || get(K.offered)) return null;
   try {
-    const files = await drive.list();
+    const files = mine(await drive.list());
     set(K.offered, '1');
     return files.find((f) => f.name === LATEST) || null;
   } catch { return null; }

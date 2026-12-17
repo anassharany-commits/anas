@@ -3,6 +3,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as rep from './reports.js';
 import { auth } from './drive.js';
+import * as acct from './account.js';
 import { icon } from './icons.js';
 import { esc, money, num, pct, parseNumber, settings, CURRENCIES, today, fmtDate, fmtDateTime, relTime } from './util.js';
 
@@ -78,7 +79,7 @@ function vClients() {
               <button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>`,
   }) + `
   <div class="page">
-    <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث بالاسم أو رقم الهاتف" value="${esc(ui.search)}" autocomplete="off"></label>
+    <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>
     <div id="clientList"></div>
   </div>`;
 }
@@ -88,8 +89,7 @@ function renderClientList() {
   if (!box) return;
   const month = rep.currentRange('month');
   const q = ui.search.trim();
-  const qDigits = q.replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x0660).replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x06F0).replace(/\D/g, '');
-  let list = data.clients.filter((c) => !q || c.name.includes(q) || (c.phone && qDigits && c.phone.includes(qDigits)));
+  let list = data.clients.filter((c) => !q || c.name.includes(q));
   const totals = new Map(), last = new Map(), counts = new Map();
   for (const e of data.entries) {
     if (e.date >= month.from && e.date < month.to) totals.set(e.clientId, (totals.get(e.clientId) || 0) + e.amount);
@@ -219,13 +219,13 @@ function vSettings() {
   <div class="page">
     ${standalone ? '' : `<div class="note">${icon('share', 20)}<div><b>ثبّت التطبيق على الشاشة الرئيسية</b><br>
       <span class="sm">في Safari اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية». هكذا يعمل التطبيق كاملاً دون إنترنت، وتبقى بياناته محفوظة بشكل دائم.</span></div></div>`}
-    <div class="sec-head"><span>حساب Google</span></div>
+    <div class="sec-head"><span>حسابي</span></div>
     <div class="group">
-      ${auth.linked ? `<div class="row"><span class="grow">الحساب</span><span class="muted sm">${esc(auth.email || 'مرتبط')}</span></div>
-        <button class="row danger" data-act="signOut"><span class="grow">إلغاء الربط</span></button>`
-      : `<button class="row link" data-act="signIn">${icon('google', 20)}<span class="grow">ربط حساب Google للنسخ الاحتياطي</span></button>`}
+      <div class="row">${icon('google', 20)}<span class="grow">${esc(acct.current()?.name || 'حساب Google')}<span class="muted xs" dir="ltr">${esc(acct.current()?.email)}</span></span></div>
+      ${auth.linked ? '' : `<button class="row link" data-act="signIn">${icon('cloud-upload', 18)}<span class="grow">السماح بالنسخ الاحتياطي على Google Drive</span></button>`}
+      <button class="row danger" data-act="logout">${icon('logout', 18)}<span class="grow">تسجيل الخروج</span></button>
     </div>
-    <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك.</p>
+    <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك. بعد تسجيل الخروج تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك.</p>
 
     <div class="sec-head"><span>حالة النسخ الاحتياطي</span></div>
     <div class="group" id="syncBox">${syncBoxHtml()}</div>
@@ -265,7 +265,7 @@ function vRestore() {
   return navBar({ back: ['#/settings', 'الإعدادات'], title: 'الاستعادة' }) + `
   <div class="page">
     <div class="sec-head"><span>Google Drive</span></div>
-    <div class="group" id="cloudList"><div class="row muted">${auth.linked ? 'جارٍ التحميل…' : 'اربط حساب Google من الإعدادات لعرض النسخ السحابية.'}</div></div>
+    <div class="group" id="cloudList"><div class="row muted">${auth.linked ? 'جارٍ التحميل…' : 'اسمح بالنسخ على Google Drive من الإعدادات لعرض النسخ السحابية.'}</div></div>
     <div class="sec-head"><span>على هذا الجهاز</span></div>
     <div class="group" id="localList"><div class="row muted">جارٍ التحميل…</div></div>
     <p class="foot">يُحتفظ بنسخة لكل ساعة نشاط (آخر ٧٢ نسخة)، وتعمل دون إنترنت.</p>
@@ -289,7 +289,7 @@ async function loadCloudList() {
   try {
     const files = await sync.cloudBackups();
     cl.innerHTML = files.length ? files.map((f) => `<button class="row" data-act="restoreCloud" data-id="${esc(f.id)}" data-name="${esc(f.name)}">
-        <span class="grow"><span class="title">${f.name === 'ledger-latest.json' ? 'أحدث نسخة' : esc(f.name)}</span><span class="muted xs">${fmtDateTime(Date.parse(f.modifiedTime))}</span></span>
+        <span class="grow"><span class="title">${f.name.endsWith('ledger-latest.json') ? 'أحدث نسخة' : esc(f.name.replace(/^u-[^-]+-/, ''))}</span><span class="muted xs">${fmtDateTime(Date.parse(f.modifiedTime))}</span></span>
         <span class="muted xs">${((Number(f.size) || 0) / 1024).toFixed(1)} KB</span></button>`).join('')
       : '<div class="row muted">لا توجد نسخ سحابية بعد.</div>';
   } catch (e) {
@@ -339,8 +339,7 @@ export function toast(msg, tone = '') {
 function clientForm(client) {
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>${client ? 'تعديل العميل' : 'عميل جديد'}</b><button class="nav-btn strong">حفظ</button></div>
-    <div class="group"><label class="field col"><span>الاسم</span><input name="name" required autocomplete="name" value="${esc(client?.name)}"></label>
-      <label class="field col"><span>رقم الهاتف (اختياري)</span><input name="phone" type="tel" inputmode="tel" value="${esc(client?.phone)}"></label></div>
+    <div class="group"><label class="field col"><span>الاسم</span><input name="name" required autocomplete="name" value="${esc(client?.name)}"></label></div>
     <div class="group"><label class="field col"><span>ملاحظات</span><textarea name="notes" rows="3">${esc(client?.notes)}</textarea></label></div>
     <p class="err" hidden></p></form>`, (w, close) => {
     const f = $('form', w), el = f.elements;   // f.name محجوز لاسم النموذج نفسه
@@ -350,7 +349,7 @@ function clientForm(client) {
     f.onsubmit = async (e) => {
       e.preventDefault();
       if (!el['name'].value.trim()) { const er = $('.err', w); er.textContent = 'أدخل اسم العميل'; er.hidden = false; return; }
-      const id = await db.saveClient({ id: client?.id, name: el['name'].value, phone: el['phone'].value, notes: el['notes'].value });
+      const id = await db.saveClient({ id: client?.id, name: el['name'].value, notes: el['notes'].value });
       close();
       if (!client) go(`#/c/${encodeURIComponent(id)}`);
     };
@@ -426,7 +425,6 @@ const actions = {
       { label: 'تقرير العميل', icon: 'chart', run: () => go(`#/reports/${encodeURIComponent(c.id)}`) },
       { label: 'تعديل البيانات', icon: 'edit', run: () => clientForm(c) },
     ];
-    if (c.phone) items.push({ label: `اتصال ${c.phone}`, icon: 'phone', run: () => { location.href = 'tel:' + c.phone.replace(/[^\d+]/g, ''); } });
     items.push({ label: 'حذف العميل', icon: 'trash', danger: true, run: async () => {
       const n = data.entries.filter((e) => e.clientId === c.id).length;
       if (await confirmBox(`حذف ${c.name} وكل قيوده؟`, `سيُحذف ${num(n)} قيداً. يمكنك الاسترجاع لاحقاً من النسخ الاحتياطية.`, 'حذف', true)) {
@@ -451,10 +449,15 @@ const actions = {
   },
   signIn: () => { try { auth.signIn(); } catch (e) { toast(e.message, 'bad'); } },
   signInSilent: () => auth.signIn({ silent: true }),
-  signOut: async () => {
-    if (await confirmBox('إلغاء ربط حساب Google؟', 'تبقى بياناتك على الجهاز وعلى Drive كما هي.', 'إلغاء الربط', true)) { auth.signOut(); render(); }
-  },
   backupNow: () => sync.backupNow(),
+  logout: async () => {
+    const warn = sync.state.pending ? ' توجد تعديلات لم تُرفع بعد إلى Drive، وسترتفع عند دخولك القادم.' : '';
+    if (!(await confirmBox('تسجيل الخروج؟', 'تبقى بياناتك محفوظة على هذا الجهاز، وتظهر عند الدخول مرة أخرى.' + warn, 'تسجيل الخروج', true))) return;
+    auth.forgetToken();
+    acct.signOut();
+    location.hash = '#/';
+    location.reload();
+  },
   exportJson: async () => {
     const snap = await db.makeSnapshot();
     shareOrDownload(`ANAS-backup-${today()}.json`, JSON.stringify(snap), 'application/json');
@@ -493,6 +496,29 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'search') { ui.search = e.target.value; renderClientList(); }
 });
 
+// ---------------------------------------------------------------- شاشة الدخول
+function vAuth(error = '') {
+  document.body.classList.add('auth-mode');
+  view.innerHTML = `
+  <div class="auth">
+    <img class="auth-logo" src="icons/icon-192.png" alt="" width="84" height="84">
+    <h1>ANAS</h1>
+    <p class="muted">يوميات وحسابات العملاء</p>
+    <button class="btn google wide" data-google><svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.1-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg><span>تسجيل الدخول بحساب Google</span></button>
+    <p class="err" ${error ? '' : 'hidden'}>${esc(error)}</p>
+    <div class="auth-info">
+      <p>${icon('lock', 18)}<span>بياناتك لا تظهر إلا بعد الدخول بحسابك.</span></p>
+      <p>${icon('cloud-check', 18)}<span>يُنسخ احتياطياً تلقائياً إلى Google Drive الخاص بك.</span></p>
+      <p>${icon('users', 18)}<span>ليس لديك حساب Google؟ اضغط الزر ثم اختر «إنشاء حساب». ونسيت كلمة المرور تجدها في صفحة Google نفسها.</span></p>
+    </div>
+  </div>`;
+  const btn = $('[data-google]', view), err = $('.err', view);
+  btn.onclick = () => {
+    if (!navigator.onLine) { err.textContent = 'تسجيل الدخول يحتاج اتصالاً بالإنترنت.'; err.hidden = false; return; }
+    try { btn.disabled = true; auth.signIn({ chooseAccount: true }); }
+    catch (e) { btn.disabled = false; err.textContent = e.message; err.hidden = false; }
+  };
+}
 // ---------------------------------------------------------------- الإقلاع
 async function boot() {
   if ('serviceWorker' in navigator) {
@@ -507,15 +533,15 @@ async function boot() {
   }
   navigator.storage?.persist?.().catch(() => {});
 
+  // العودة من صفحة Google: تبدأ جلسة الحساب أو تتجدد.
   const redirect = await auth.handleRedirect();
-  if (redirect && !redirect.ok) {
-    if (redirect.error !== 'interaction_required' && redirect.error !== 'login_required' && redirect.error !== 'consent_required') toast(redirect.error, 'bad');
-  }
-  if (redirect?.ok && (redirect.firstLink || localStorage.getItem('auth.accountChanged'))) {
-    localStorage.removeItem('auth.accountChanged');
-    sync.accountDidChange();
-  }
+  if (redirect?.ok && redirect.newSession) { location.reload(); return; }   // بداية نظيفة لبيانات هذا الحساب
 
+  // لا شيء يُفتح قبل تسجيل الدخول.
+  if (!acct.current()) { vAuth(redirect && !redirect.ok ? redirect.error : ''); return; }
+  if (redirect && !redirect.ok && redirect.error) toast(redirect.error, 'bad');
+  if (redirect?.ok && redirect.noDrive) toast('لم تُمنح صلاحية Google Drive، فالنسخ الاحتياطي متوقف', 'bad');
+  if (redirect?.ok && redirect.firstLink) sync.accountDidChange();
   sync.start();
   sync.subscribe(updateSyncBadges);
   db.onChange(() => render());
@@ -528,8 +554,7 @@ async function boot() {
   // جلسة Google منتهية (تدوم ساعة) وهناك ما ينتظر الرفع: تجديد صامت مرة واحدة لكل فتح.
   if (auth.linked && !auth.token && navigator.onLine && sync.state.pending && !sessionStorage.getItem('auth.triedSilent')) {
     sessionStorage.setItem('auth.triedSilent', '1');
-    auth.signIn({ silent: true });
-    return;
+    try { auth.signIn({ silent: true }); return; } catch { /* نكمل دون تجديد */ }
   }
 
   // جهاز جديد + قاعدة فارغة + نسخة سحابية ← اقتراح الاستعادة.

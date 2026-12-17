@@ -1,7 +1,7 @@
 // التخزين المحلي الدائم: IndexedDB. كل عملية كتابة معاملة (transaction) ذرّية.
 import { uuid, toMinor, fromMinor, parseYmd, ymd } from './util.js';
+import { dbName } from './account.js';
 
-const DB_NAME = 'daily-ledger';
 const DB_VERSION = 1;
 let dbPromise;
 const listeners = new Set();
@@ -13,7 +13,7 @@ const notify = () => listeners.forEach((fn) => fn());
 function open() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(dbName(), DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       db.createObjectStore('clients', { keyPath: 'id' });
@@ -70,7 +70,9 @@ export async function entriesFor(clientId) {
 }
 
 // ---- العملاء ----
-export function saveClient({ id, name, phone = '', notes = '' }) {
+// أرقام الجوال أُلغيت من التطبيق: لا تُحفظ، ويُمسح أي رقم قديم عند أي تعديل.
+export function saveClient({ id, name, notes = '' }) {
+  const phone = '';
   return write(['clients'], (tx) => {
     const store = tx.objectStore('clients');
     const now = Date.now();
@@ -141,7 +143,7 @@ export async function makeSnapshot() {
     clients: clients
       .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
       .map((c) => ({
-        id: c.id.toUpperCase(), name: c.name, phone: c.phone, notes: c.notes,
+        id: c.id.toUpperCase(), name: c.name, phone: '', notes: c.notes,   // الحقل باقٍ فارغاً للتوافق مع صيغة النسخة
         createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt),
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
@@ -178,7 +180,7 @@ export function restoreSnapshot(snapshot) {
     cs.clear(); es.clear();
     for (const c of snapshot.clients) {
       const cid = String(c.id).toLowerCase();
-      cs.put({ id: cid, name: c.name ?? '', phone: c.phone ?? '', notes: c.notes ?? '',
+      cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '',
         createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() });
       for (const e of c.entries ?? []) {
         es.put({ id: String(e.id).toLowerCase(), clientId: cid, date: ymd(new Date(Date.parse(e.date))),

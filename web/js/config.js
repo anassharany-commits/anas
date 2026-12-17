@@ -2,5 +2,4 @@
 // يُستبدل تلقائياً عند النشر عبر GitHub Actions إن أضفت السر GOOGLE_WEB_CLIENT_ID.
 // (معرّف العميل ليس سرّاً؛ الحماية تأتي من قائمة "Authorized JavaScript origins".)
 export const CONFIG = {
-  googleClientId: 'YOUR_WEB_CLIENT_ID.apps.googleusercontent.com',
-};
+  googleClientId: 'YOUR_WEB_CLIENT_ID.apps.googleusercontent.com',};

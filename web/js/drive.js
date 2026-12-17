@@ -1,6 +1,8 @@
-// تسجيل دخول Google (OAuth بإعادة التوجيه، يعمل داخل تطبيق الشاشة الرئيسية على iOS)
-// + عميل REST لـ Google Drive داخل appDataFolder (مجلد مخفي خاص بالتطبيق).
+// تسجيل الدخول بحساب Google (OAuth بإعادة التوجيه، يعمل داخل تطبيق الشاشة الرئيسية على iOS).
+// الدخول نفسه يفتح حساب المستخدم في التطبيق، ويربط النسخ الاحتياطي على Google Drive
+// داخل appDataFolder (مجلد مخفي خاص بالتطبيق).
 import { CONFIG } from './config.js';
+import { key, current, begin } from './account.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -11,18 +13,27 @@ export class DriveError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+const ERRORS = {
+  access_denied: 'أُلغي تسجيل الدخول.',
+  interaction_required: '', login_required: '', consent_required: '',   // فشل التجديد الصامت: لا رسالة
+};
+
 export const auth = {
   get configured() { return !!CONFIG.googleClientId && !CONFIG.googleClientId.startsWith('YOUR_'); },
-  get linked() { return localStorage.getItem('auth.linked') === '1'; },
-  get email() { return localStorage.getItem('auth.email') || ''; },
+  /** هل منح المستخدم صلاحية Drive (قد يزيل علامتها في شاشة موافقة Google). */
+  get linked() { return localStorage.getItem(key('auth.linked')) === '1'; },
+  get email() { return current()?.email || ''; },
   get token() {
-    const t = localStorage.getItem('auth.token');
-    const exp = Number(localStorage.getItem('auth.exp') || 0);
+    const t = localStorage.getItem(key('auth.token'));
+    const exp = Number(localStorage.getItem(key('auth.exp')) || 0);
     return t && Date.now() < exp - 60_000 ? t : null;
   },
 
-  /** ينتقل إلى صفحة Google. silent=true: دون أي واجهة إن سبقت الموافقة. */
-  signIn({ silent = false } = {}) {
+  /**
+   * ينتقل إلى صفحة Google.
+   * silent=true: تجديد الجلسة دون أي واجهة. chooseAccount=true: يعرض قائمة الحسابات (شاشة الدخول).
+   */
+  signIn({ silent = false, chooseAccount = false } = {}) {
     if (!this.configured) throw new Error('لم يُضبط Google Client ID في config.js');
     const state = crypto.randomUUID();
     sessionStorage.setItem('auth.state', state);
@@ -31,16 +42,20 @@ export const auth = {
       client_id: CONFIG.googleClientId,
       redirect_uri: location.origin + location.pathname.replace(/index\.html$/, ''),
       response_type: 'token',
-      scope: SCOPE + ' email',
+      scope: `openid email profile ${SCOPE}`,
       include_granted_scopes: 'true',
       state,
     });
     if (silent) p.set('prompt', 'none');
+    else if (chooseAccount) p.set('prompt', 'select_account');
     if (this.email) p.set('login_hint', this.email);
     location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + p);
   },
 
-  /** يلتقط الرمز عند العودة من Google. يعيد {ok, error, wasSilent}. */
+  /**
+   * يلتقط الرمز عند العودة من Google ويبدأ جلسة الحساب.
+   * يعيد null إن لم تكن عودة من Google، وإلا {ok, error, newSession}.
+   */
   async handleRedirect() {
     if (!location.hash.includes('access_token=') && !location.hash.includes('error=')) return null;
     const p = new URLSearchParams(location.hash.slice(1));
@@ -48,33 +63,33 @@ export const auth = {
     const returnTo = sessionStorage.getItem('auth.returnTo') || '#/';
     sessionStorage.removeItem('auth.state');
     history.replaceState(null, '', location.pathname + returnTo);   // إزالة الرمز من الرابط فوراً
-    if (!expected || p.get('state') !== expected) return { ok: false, error: 'طلب تسجيل دخول غير صالح.' };
-    if (p.get('error')) return { ok: false, error: p.get('error') };
-    if (!(p.get('scope') || '').includes(SCOPE)) return { ok: false, error: 'لم تُمنح صلاحية Google Drive.' };
+    if (!expected || p.get('state') !== expected) return { ok: false, error: 'طلب تسجيل دخول غير صالح، حاول مرة أخرى.' };
+    if (p.get('error')) return { ok: false, error: ERRORS[p.get('error')] ?? ('Google: ' + p.get('error')) };
 
-    localStorage.setItem('auth.token', p.get('access_token'));
-    localStorage.setItem('auth.exp', String(Date.now() + Number(p.get('expires_in') || 3600) * 1000));
-    const wasLinked = this.linked;
-    localStorage.setItem('auth.linked', '1');
+    const token = p.get('access_token');
+    let info;
     try {
-      const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo',
-        { headers: { Authorization: 'Bearer ' + p.get('access_token') } });
-      if (r.ok) {
-        const info = await r.json();
-        if (info.email && info.email !== this.email) localStorage.setItem('auth.accountChanged', '1');
-        localStorage.setItem('auth.email', info.email || '');
-      }
-    } catch { /* غير حرج */ }
-    return { ok: true, firstLink: !wasLinked };
+      const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } });
+      if (!r.ok) throw new Error();
+      info = await r.json();
+    } catch { return { ok: false, error: 'تعذّر التحقق من حساب Google. تحقق من الإنترنت وحاول مرة أخرى.' }; }
+    if (!info.sub) return { ok: false, error: 'تعذّر التحقق من حساب Google.' };
+
+    const prev = current();
+    const newSession = !prev || prev.uid !== String(info.sub);
+    begin(info);   // يحدد بادئة مفاتيح هذا الحساب قبل حفظ أي شيء
+    const wasLinked = this.linked;
+    localStorage.setItem(key('auth.token'), token);
+    localStorage.setItem(key('auth.exp'), String(Date.now() + Number(p.get('expires_in') || 3600) * 1000));
+    const hasDrive = (p.get('scope') || '').includes(SCOPE);
+    localStorage.setItem(key('auth.linked'), hasDrive ? '1' : '0');
+    return { ok: true, newSession, firstLink: hasDrive && !wasLinked, noDrive: !hasDrive };
   },
 
-  clearToken() { localStorage.removeItem('auth.token'); localStorage.removeItem('auth.exp'); },
+  clearToken() { localStorage.removeItem(key('auth.token')); localStorage.removeItem(key('auth.exp')); },
 
-  signOut() {
-    const t = localStorage.getItem('auth.token');
-    if (t) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
-    for (const k of ['auth.token', 'auth.exp', 'auth.linked', 'auth.email', 'drive.ids']) localStorage.removeItem(k);
-  },
+  /** الخروج من التطبيق: يُنسى الرمز على هذا الجهاز (دون سحب الموافقة، حتى لا تُطلب من جديد كل مرة). */
+  forgetToken() { this.clearToken(); },
 };
 
 async function send(url, init = {}) {
@@ -86,10 +101,10 @@ async function send(url, init = {}) {
   return r;
 }
 
-const ids = () => JSON.parse(localStorage.getItem('drive.ids') || '{}');
+const ids = () => JSON.parse(localStorage.getItem(key('drive.ids')) || '{}');
 const setId = (name, id) => {
   const m = ids(); if (id) m[name] = id; else delete m[name];
-  localStorage.setItem('drive.ids', JSON.stringify(m));
+  localStorage.setItem(key('drive.ids'), JSON.stringify(m));
 };
 
 export const drive = {
