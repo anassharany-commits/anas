@@ -9,7 +9,8 @@ import { esc, money, num, pct, parseNumber, settings, CURRENCIES, today, fmtDate
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const ui = { search: '', sort: 'recent', filter: 'month', period: 'week', metric: 'amount', reportClient: '' };
+const ui = { search: '', sort: 'recent', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
+  from: rep.currentRange('month').from, to: today(), day: today() };   // الفترة المحددة: من بداية الشهر حتى اليوم
 let data = { clients: [], entries: [], byId: new Map() };
 let lastRoute = '';
 
@@ -21,8 +22,8 @@ function route() {
 const go = (hash) => { location.hash = hash; };
 
 async function load() {
-  const [clients, entries] = await Promise.all([db.allClients(), db.allEntries()]);
-  data = { clients, entries, byId: new Map(clients.map((c) => [c.id, c])) };
+  const [clients, entries, deleted] = await Promise.all([db.allClients(), db.allEntries(), db.allDeleted()]);
+  data = { clients, entries, deleted, byId: new Map(clients.map((c) => [c.id, c])) };
 }
 
 async function render() {
@@ -127,7 +128,7 @@ function vClient(id) {
   const sections = [...days].map(([day, items]) => `
     <div class="sec-head"><span>${fmtDate(day)}</span><b class="mono">${money(items.reduce((s, e) => s + e.amount, 0))}</b></div>
     <div class="group">${items.map((e) => `
-      <button class="row" data-act="editEntry" data-id="${e.id}">
+      <button class="row" data-act="viewEntry" data-id="${e.id}">
         <span class="grow"><span class="title">${icon('box', 16, 'muted')} ${num(e.qty)}</span>
           ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
         <b class="mono ${e.amount ? 'tone-success' : 'muted'}">${money(e.amount)}</b>
@@ -139,6 +140,7 @@ function vClient(id) {
   }) + `
   <div class="page with-bottom">
     <div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>
+    <a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>
     ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
     ${sections || empty('file', 'لا توجد قيود في هذه الفترة', 'سجّل قيداً جديداً من الزر بالأسفل.')}
   </div>
@@ -149,57 +151,216 @@ const seg = (key, opts) => `<div class="seg" role="tablist">${opts.map(([v, l]) 
   `<button role="tab" aria-selected="${ui[key] === v}" class="${ui[key] === v ? 'on' : ''}" data-act="seg" data-key="${key}" data-val="${v}">${l}</button>`).join('')}</div>`;
 
 // ---------------------------------------------------------------- التقارير
-function vReports(fixedId) {
+/** بيانات التقرير: أسبوعي/شهري (آخر 12 فترة) أو فترة محددة من تاريخ إلى تاريخ. */
+function reportData(es) {
+  if (ui.period === 'day') {   // اليوم المختار + الأيام الـ 13 التي قبله للرسم البياني
+    const [y, m, d] = ui.day.split('-').map(Number);
+    const { list } = rep.customSeries(es, ymdOf(new Date(y, m - 1, d - 13)), ui.day);
+    return { list, cur: list[list.length - 1], prev: list[list.length - 2], unit: 'day', custom: false, daily: true };
+  }
+  if (ui.period === 'custom') {
+    const c = rep.customSeries(es, ui.from, ui.to);
+    return { list: c.list, cur: c.total, prev: c.prev, unit: c.unit, days: c.days, custom: true };
+  }
+  const list = rep.series(es, ui.period, 12);
+  return { list, cur: list[list.length - 1], prev: list[list.length - 2], unit: ui.period, custom: false };
+}
+
+/** القيود المحذوفة التي يقع تاريخها أو وقت حذفها داخل الفترة [from, to). */
+function deletedIn(scope, from, to) {
+  return (data.deleted || [])
+    .filter((d) => !scope || d.clientId === scope)
+    .filter((d) => { const at = ymdOf(new Date(d.deletedAt)); return (d.date >= from && d.date < to) || (at >= from && at < to); })
+    .sort((a, b) => b.deletedAt - a.deletedAt);
+}
+const deletedName = (d) => data.byId.get(d.clientId)?.name || d.clientName || '—';
+
+function deletedSection(dels, scope) {
+  if (!dels.length) return '';
+  const total = dels.reduce((s, d) => s + d.amount, 0);
+  return `<div class="sec-head"><span>${icon('trash', 14)} قيود محذوفة (${num(dels.length)})</span><b class="mono tone-danger">${money(total)}</b></div>
+    <div class="group">${dels.map((d) => `<div class="row deleted">
+      <span class="grow"><span class="title">${scope ? '' : `${esc(deletedName(d))} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}</span>
+        <span class="muted xs">حُذف ${fmtDateTime(d.deletedAt)}${d.reason === 'client' ? ' (مع حذف العميل)' : ''}${d.note ? ` · ${esc(d.note)}` : ''}</span></span>
+      <b class="mono">${money(d.amount)}</b></div>`).join('')}</div>
+    <p class="foot">القيود المحذوفة لا تدخل في الإجماليات أعلاه، وتظهر هنا للمراجعة فقط.</p>`;
+}
+
+/** نطاق التقرير: عميل محدد أو كل العملاء. */
+function reportScope(fixedId) {
   const fixed = fixedId ? data.byId.get(fixedId) : null;
   const scope = fixed?.id || ui.reportClient;
   const es = scope ? data.entries.filter((e) => e.clientId === scope) : data.entries;
-  const list = rep.series(es, ui.period, 12);
-  const cur = list[list.length - 1], prev = list[list.length - 2];
+  return { fixed, scope, es, name: scope ? data.byId.get(scope)?.name || '—' : 'كل العملاء' };
+}
+const dayEntries = (es) => es.filter((e) => e.date === ui.day).sort((a, b) => a.createdAt - b.createdAt);
+const clientsCount = (es, cur) => new Set(es.filter((e) => e.date >= cur.from && e.date < cur.to).map((e) => e.clientId)).size;
+const reportKind = (r) => (r.daily ? 'تقرير يومي' : r.custom ? 'تقرير فترة محددة' : ui.period === 'week' ? 'تقرير أسبوعي' : 'تقرير شهري');
+function reportPeriodTitle(r) {
+  const short = { day: 'numeric', month: 'short', year: 'numeric' };
+  if (r.daily) return rep.label(r.cur, 'day');
+  if (r.custom) return `${fmtDate(ui.from, short)} – ${fmtDate(ui.to, short)} (${num(r.days)} ${r.days === 1 ? 'يوم' : 'يوماً'})`;
+  return `الفترة الحالية: ${rep.label(r.cur, ui.period)}`;
+}
+const trendTitle = (r) => (r.daily ? `الاتجاه — آخر ${num(14)} يوماً`
+  : r.custom ? `الاتجاه — حسب ${r.unit === 'day' ? 'اليوم' : 'الشهر'}` : `الاتجاه — آخر ${num(12)} ${ui.period === 'week' ? 'أسبوعاً' : 'شهراً'}`);
+
+function vReports(fixedId) {
+  const { fixed, scope, es } = reportScope(fixedId);
+  const r = reportData(es);
+  const { list, cur, prev, unit, custom, daily } = r;
   const key = ui.metric === 'amount' ? 'amount' : 'qty';
   const max = Math.max(...list.map((s) => s[key]), 1);
   const ranking = scope ? [] : rep.ranking(es, data.byId, cur.from, cur.to);
+  const step = custom || daily ? Math.max(1, Math.ceil(list.length / 6)) : (ui.period === 'week' ? 3 : 2);
 
   const bars = list.map((s, i) => {
     const h = Math.max(2, (s[key] / max) * 100);
     const val = key === 'amount' ? money(s.amount) : num(s.qty);
-    return `<div class="bar-col" title="${esc(rep.label(s, ui.period))}: ${esc(val)}">
-      <div class="bar ${i === list.length - 1 ? 'cur' : ''}" style="height:${h}%"></div>
-      <span class="xs muted">${(list.length - 1 - i) % (ui.period === 'week' ? 3 : 2) === 0 ? esc(rep.label(s, ui.period, true)) : ''}</span></div>`;
+    return `<div class="bar-col" title="${esc(rep.label(s, unit))}: ${esc(val)}">
+      <div class="bar ${!custom && i === list.length - 1 ? 'cur' : ''}" style="height:${h}%"></div>
+      <span class="xs muted">${(list.length - 1 - i) % step === 0 ? esc(rep.label(s, unit, true)) : ''}</span></div>`;
   }).join('');
+
+  const periodTitle = reportPeriodTitle(r);
+  const details = custom && unit === 'day' ? [...list].reverse().filter((s) => s.count) : [...list].reverse();
+  const todays = daily ? dayEntries(es) : [];
 
   return navBar({
     back: fixed ? [`#/c/${encodeURIComponent(fixed.id)}`, fixed.name] : null,
     title: fixed ? `تقرير ${fixed.name}` : 'التقارير',
-    actions: `<button class="nav-btn" data-act="exportCsv" data-id="${fixedId || ''}" aria-label="تصدير">${icon('share', 22)}</button>`,
+    actions: `<button class="nav-btn" data-act="shareMenu" data-id="${fixedId || ''}" aria-label="مشاركة">${icon('share', 22)}</button>`,
   }) + `
   <div class="page">
     ${fixed ? '' : `<div class="group"><label class="field"><span>العميل</span>
       <select data-act="reportClient"><option value="">كل العملاء</option>${data.clients.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar'))
         .map((c) => `<option value="${c.id}" ${c.id === ui.reportClient ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label></div>`}
-    ${seg('period', [['week', 'أسبوعي'], ['month', 'شهري']])}
-    <div class="sec-head"><span>الفترة الحالية: ${esc(rep.label(cur, ui.period))}</span></div>
-    <div class="kpis">
-      ${kpi('إجمالي المبلغ', money(cur.amount), rep.change(cur.amount, prev.amount))}
-      ${kpi('إجمالي الكمية', num(cur.qty), rep.change(cur.qty, prev.qty))}
-      ${kpi('عدد القيود', num(cur.count))}
-      ${kpi('متوسط يوم النشاط', money(cur.avgPerDay))}
+    ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
+    ${daily ? `<div class="group"><label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label></div>` : ''}
+    ${custom ? `<div class="group">
+      <label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
+      <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>
     </div>
-    <div class="sec-head"><span>الاتجاه — آخر ${num(12)} ${ui.period === 'week' ? 'أسبوعاً' : 'شهراً'}</span></div>
-    <div class="group pad">${seg('metric', [['amount', 'المبلغ'], ['qty', 'الكمية']])}<div class="chart">${bars}</div></div>
-    ${ranking.length ? `<div class="sec-head"><span>ترتيب العملاء في الفترة الحالية</span></div>
+    <div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
+      .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
+    <button class="btn wide report-btn share-img" data-act="shareImage" data-id="${fixedId || ''}">${icon('share', 20)} مشاركة التقرير كصورة</button>
+    <div class="sec-head"><span>${esc(periodTitle)}</span></div>
+    <div class="kpis">
+      ${kpi('إجمالي المبلغ', money(cur.amount), rep.change(cur.amount, prev.amount), custom, daily)}
+      ${kpi('إجمالي الكمية', num(cur.qty), rep.change(cur.qty, prev.qty), custom, daily)}
+      ${kpi('عدد القيود', num(cur.count))}
+      ${daily ? kpi('عدد العملاء', num(clientsCount(es, cur))) : kpi('متوسط يوم النشاط', money(cur.avgPerDay))}
+    </div>
+    <div class="sec-head"><span>${trendTitle(r)}</span></div>
+    <div class="group pad">${seg('metric', [['amount', 'المبلغ'], ['qty', 'الكمية']])}<div class="chart ${list.length > 16 ? 'dense' : ''}">${bars}</div></div>
+    ${ranking.length ? `<div class="sec-head"><span>ترتيب العملاء ${custom ? 'في هذه الفترة' : 'في الفترة الحالية'}</span></div>
       <div class="group">${ranking.slice(0, 10).map((r, i) => `<div class="row"><span class="rank">${num(i + 1)}</span>
         <span class="grow"><span class="title">${esc(r.name)}</span><span class="muted xs">كمية ${num(r.qty)} · ${num(r.count)} قيد</span></span>
         <b class="mono">${money(r.amount)}</b></div>`).join('')}</div>` : ''}
-    <div class="sec-head"><span>التفاصيل حسب الفترة</span></div>
-    <div class="group">${[...list].reverse().map((s) => `<div class="row">
-      <span class="grow"><span class="title">${esc(rep.label(s, ui.period))}</span>
-      <span class="muted xs">${num(s.count)} قيد · ${num(s.days)} يوم نشاط · كمية ${num(s.qty)}</span></span>
-      <b class="mono ${s.count ? '' : 'muted'}">${money(s.amount)}</b></div>`).join('')}</div>
+    ${daily ? `<div class="sec-head"><span>قيود اليوم (${num(todays.length)})</span></div>
+    <div class="group">${todays.length ? todays.map((e) => `<button class="row" data-act="viewEntry" data-id="${e.id}">
+      <span class="grow"><span class="title">${esc(data.byId.get(e.clientId)?.name || '—')}</span>
+      <span class="muted xs">كمية ${num(e.qty)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
+      <b class="mono">${money(e.amount)}</b></button>`).join('') : '<div class="row muted">لا توجد قيود في هذا اليوم.</div>'}</div>` : `
+    <div class="sec-head"><span>التفاصيل حسب ${unit === 'day' ? 'اليوم' : unit === 'week' ? 'الأسبوع' : 'الشهر'}</span></div>
+    <div class="group">${details.length ? details.map((s) => `<div class="row">
+      <span class="grow"><span class="title">${esc(rep.label(s, unit))}</span>
+      <span class="muted xs">${num(s.count)} قيد${unit === 'day' ? '' : ` · ${num(s.days)} يوم نشاط`} · كمية ${num(s.qty)}</span></span>
+      <b class="mono ${s.count ? '' : 'muted'}">${money(s.amount)}</b></div>`).join('') : '<div class="row muted">لا توجد قيود في هذه الفترة.</div>'}</div>`}
+    ${deletedSection(deletedIn(scope, cur.from, cur.to), scope)}
   </div>`;
 }
+const changeText = (custom, daily) => (daily ? 'عن اليوم السابق' : custom ? 'عن مدة مماثلة قبلها' : 'عن السابقة');
+const kpi = (label, value, ch, custom = false, daily = false) => `<div class="stat"><span class="muted sm">${label}</span><b class="mono big">${value}</b>
+  ${ch != null ? `<span class="xs ${ch >= 0 ? 'tone-success' : 'tone-danger'}">${pct(ch)} ${changeText(custom, daily)}</span>` : ''}</div>`;
 
-const kpi = (label, value, ch) => `<div class="stat"><span class="muted sm">${label}</span><b class="mono big">${value}</b>
-  ${ch != null ? `<span class="xs ${ch >= 0 ? 'tone-success' : 'tone-danger'}">${pct(ch)} عن السابقة</span>` : ''}</div>`;
+/** نموذج صورة التقرير: نفس أرقام الشاشة بصيغة تصلح للرسم. */
+function reportImageModel(fixedId) {
+  const { scope, es, name } = reportScope(fixedId);
+  const r = reportData(es);
+  const { list, cur, prev, unit, custom, daily } = r;
+  const ch = (a, b) => { const c = rep.change(a, b); return c == null ? null : { note: `${pct(c)} ${changeText(custom, daily)}`, tone: c >= 0 ? 'ok' : 'bad' }; };
+  const kpis = [
+    { label: 'إجمالي المبلغ', value: money(cur.amount), ...ch(cur.amount, prev.amount) },
+    { label: 'إجمالي الكمية', value: num(cur.qty), ...ch(cur.qty, prev.qty) },
+    { label: 'عدد القيود', value: num(cur.count) },
+    daily ? { label: 'عدد العملاء', value: num(clientsCount(es, cur)) } : { label: 'متوسط يوم النشاط', value: money(cur.avgPerDay) },
+  ];
+  const MAX = 31;
+  const cap = (rows) => ({ rows: rows.slice(0, MAX), more: rows.length > MAX ? `و ${num(rows.length - MAX)} أخرى…` : '' });
+  const sections = [];
+  if (!scope) {
+    const rk = rep.ranking(es, data.byId, cur.from, cur.to);
+    sections.push({ title: 'ترتيب العملاء', ...cap(rk.map((x, i) => ({ title: `${num(i + 1)}. ${x.name}`, sub: `كمية ${num(x.qty)} · ${num(x.count)} قيد`, value: money(x.amount) }))) });
+  }
+  if (daily) {
+    const t = dayEntries(es);
+    sections.push({ title: `قيود اليوم (${num(t.length)})`, ...cap(t.map((e) => ({
+      title: data.byId.get(e.clientId)?.name || '—', sub: `كمية ${num(e.qty)}${e.note ? ` · ${e.note}` : ''}`, value: money(e.amount) }))) });
+  } else {
+    const det = (custom && unit === 'day' ? [...list].reverse().filter((s) => s.count) : [...list].reverse());
+    sections.push({ title: `التفاصيل حسب ${unit === 'day' ? 'اليوم' : unit === 'week' ? 'الأسبوع' : 'الشهر'}`, ...cap(det.map((s) => ({
+      title: rep.label(s, unit), sub: `${num(s.count)} قيد${unit === 'day' ? '' : ` · ${num(s.days)} يوم نشاط`} · كمية ${num(s.qty)}`, value: money(s.amount) }))) });
+  }
+  const dels = deletedIn(scope, cur.from, cur.to);
+  if (dels.length) sections.push({
+    title: `قيود محذوفة (${num(dels.length)})`, total: money(dels.reduce((s, d) => s + d.amount, 0)), tone: 'bad',
+    ...cap(dels.map((d) => ({ strike: true, value: money(d.amount),
+      title: `${scope ? '' : `${deletedName(d)} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}`,
+      sub: `حُذف ${fmtDateTime(d.deletedAt)}${d.reason === 'client' ? ' (مع حذف العميل)' : ''}${d.note ? ` · ${d.note}` : ''}` }))),
+    foot: 'القيود المحذوفة لا تدخل في الإجماليات.',
+  });
+  const key = ui.metric === 'amount' ? 'amount' : 'qty';
+  return {
+    model: {
+      title: reportKind(r), subtitle: name, period: reportPeriodTitle(r), kpis,
+      chart: { title: `${trendTitle(r)} (${key === 'amount' ? 'المبلغ' : 'الكمية'})`,
+        bars: list.map((s, i) => ({ value: s[key], label: rep.label(s, unit, true), cur: !custom && i === list.length - 1 })) },
+      sections,
+      footer: `ANAS · أُنشئ ${fmtDateTime(Date.now())}`,
+    },
+    file: `ANAS-${daily ? `day-${ui.day}` : custom ? `${ui.from}_${ui.to}` : `${ui.period}-${cur.from}`}.png`,
+  };
+}
+
+/** معاينة الصورة ثم مشاركتها (واتساب، الصور، البريد…) أو حفظها. */
+async function shareReportImage(fixedId) {
+  const { renderReport, canvasToFile } = await import('./report-image.js');
+  const { model, file: name } = reportImageModel(fixedId);
+  const { url, file } = canvasToFile(renderReport(model), name);
+  const canShare = !!navigator.canShare?.({ files: [file] });
+  sheet(`<div class="form">
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إغلاق</button><b>صورة التقرير</b><span></span></div>
+    <img class="report-preview" src="${url}" alt="صورة التقرير">
+    <button type="button" class="btn primary wide" data-share>${icon('share', 20)} ${canShare ? 'مشاركة / إرسال' : 'تنزيل الصورة'}</button>
+    <p class="foot center">${canShare ? 'اختر واتساب أو «حفظ الصورة» من قائمة المشاركة.' : 'أو اضغط مطولاً على الصورة لحفظها.'}</p>
+  </div>`, (w, close) => {
+    $('[data-close]', w).onclick = close;
+    $('[data-share]', w).onclick = async () => {
+      if (canShare) {
+        try { await navigator.share({ files: [file], title: model.title }); return; }
+        catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+  });
+}
+
+/** فترات جاهزة للاختيار السريع. */
+function rangePreset(v) {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  const d = (yy, mm, dd) => new Date(yy, mm, dd);
+  const r = {
+    week: [d(y, m, now.getDate() - 6), now],
+    month: [d(y, m, 1), now],
+    lastMonth: [d(y, m - 1, 1), d(y, m, 0)],
+    year: [d(y, 0, 1), now],
+  }[v];
+  if (r) [ui.from, ui.to] = r.map(ymdOf);
+}
+const ymdOf = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 
 // ---------------------------------------------------------------- الإعدادات
 function syncBoxHtml() {
@@ -356,38 +517,37 @@ function clientForm(client) {
   });
 }
 
-function entryForm(client, entry) {
+/** قيد جديد فقط: القيد بعد حفظه لا يُعدَّل، والتاريخ لا يكون قبل اليوم. */
+function entryForm(client) {
+  const min = today();
   sheet(`<form class="form" novalidate>
-    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>${entry ? 'تعديل القيد' : 'قيد جديد'} — ${esc(client.name)}</b><button class="nav-btn strong">حفظ</button></div>
-    <div class="group"><label class="field"><span>التاريخ</span><input name="date" type="date" value="${entry?.date || today()}" max="2100-12-31" required></label></div>
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>قيد جديد — ${esc(client.name)}</b><button class="nav-btn strong">حفظ</button></div>
+    <div class="group"><label class="field"><span>التاريخ</span><input name="date" type="date" value="${min}" min="${min}" max="2100-12-31" required></label></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
-      <label class="field"><span>الكمية</span><input name="qty" inputmode="decimal" placeholder="0" value="${entry?.qty || ''}" autocomplete="off"></label>
-      <label class="field"><span>المبلغ المستلم (${esc(settings.currency)})</span><input name="amount" inputmode="decimal" placeholder="0" value="${entry ? (entry.amount / 100 || '') : ''}" autocomplete="off"></label>
+      <label class="field"><span>الكمية</span><input name="qty" inputmode="decimal" placeholder="0" autocomplete="off"></label>
+      <label class="field"><span>المبلغ المستلم (${esc(settings.currency)})</span><input name="amount" inputmode="decimal" placeholder="0" autocomplete="off"></label>
     </div>
     <div class="sec-head"><span>ملاحظات</span></div>
-    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري">${esc(entry?.note)}</textarea></label></div>
-    ${entry ? `<div class="group"><button type="button" class="row danger" data-del><span class="grow">حذف القيد</span>${icon('trash', 18)}</button></div>`
-      : `<div class="group"><label class="field"><span>إضافة قيد آخر بعد الحفظ</span><input name="again" type="checkbox" class="switch"></label></div>`}
+    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
+    <div class="group"><label class="field"><span>إضافة قيد آخر بعد الحفظ</span><input name="again" type="checkbox" class="switch"></label></div>
+    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط.</p>
     <p class="err" hidden></p></form>`, (w, close) => {
     const f = $('form', w), err = $('.err', w);
     $('[data-close]', w).onclick = close;
-    if (!entry) setTimeout(() => f.qty.focus(), 300);
+    setTimeout(() => f.qty.focus(), 300);
     f.oninput = () => { err.hidden = true; };
-    const del = $('[data-del]', w);
-    if (del) del.onclick = async () => {
-      if (await confirmBox('حذف هذا القيد؟', '', 'حذف', true)) { await db.deleteEntry(entry); close(); toast('حُذف القيد'); }
-    };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const qty = parseNumber(f.qty.value), amount = parseNumber(f.amount.value), note = f.note.value.trim();
       const fail = (m) => { err.textContent = m; err.hidden = false; };
       if (!f.date.value) return fail('اختر التاريخ');
+      if (f.date.value < today()) { f.date.value = today(); return fail('لا يمكن تسجيل قيد بتاريخ سابق.'); }
       if (qty == null) return fail('الكمية غير صالحة');
       if (amount == null) return fail('المبلغ غير صالح');
       if (!qty && !amount && !note) return fail('أدخل كمية أو مبلغاً أو ملاحظة');
-      await db.saveEntry({ id: entry?.id, clientId: client.id, date: f.date.value, qty, amount, note });
-      if (!entry && f.again?.checked) {
+      await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note });
+      if (f.again.checked) {
         f.qty.value = ''; f.amount.value = ''; f.note.value = ''; f.qty.focus();
         toast('حُفظ القيد', 'ok');
       } else close();
@@ -395,6 +555,32 @@ function entryForm(client, entry) {
   });
 }
 
+/** عرض القيد (للقراءة فقط) مع خيار الحذف النهائي. */
+function entryView(client, entry) {
+  sheet(`<div class="form">
+    <div class="sheet-nav"><span></span><b>تفاصيل القيد</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
+    <div class="group">
+      <div class="row"><span class="grow">العميل</span><span class="muted">${esc(client?.name || '—')}</span></div>
+      <div class="row"><span class="grow">التاريخ</span><span class="muted">${fmtDate(entry.date)}</span></div>
+      <div class="row"><span class="grow">الكمية</span><b class="mono">${num(entry.qty)}</b></div>
+      <div class="row"><span class="grow">المبلغ المستلم</span><b class="mono">${money(entry.amount)}</b></div>
+      ${entry.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(entry.note)}</span></span></div>` : ''}
+      <div class="row"><span class="grow">وقت التسجيل</span><span class="muted xs">${fmtDateTime(entry.createdAt)}</span></div>
+    </div>
+    <p class="foot">${icon('lock', 14)} القيد مقفل ولا يمكن تعديله.</p>
+    <div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف القيد نهائياً</span></button></div>
+  </div>`, (w, close) => {
+    $('[data-close]', w).onclick = close;
+    $('[data-del]', w).onclick = async () => {
+      const ok = await confirmBox('حذف القيد نهائياً؟',
+        `⚠️ لا يمكن استعادة هذا القيد بعد حذفه.\n${fmtDate(entry.date)} · الكمية ${num(entry.qty)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
+      if (!ok) return;
+      await db.deleteEntry(entry);
+      close();
+      toast('حُذف القيد نهائياً');
+    };
+  });
+}
 // ---------------------------------------------------------------- الإجراءات
 async function shareOrDownload(name, text, type) {
   const file = new File([text], name, { type });
@@ -417,30 +603,36 @@ const actions = {
   newClient: () => clientForm(null),
   cycleSort: () => { ui.sort = { recent: 'name', name: 'amount', amount: 'recent' }[ui.sort]; render(); },
   seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); },
-  newEntry: (el) => entryForm(data.byId.get(el.dataset.id), null),
-  editEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryForm(data.byId.get(e.clientId), e); },
+  newEntry: (el) => entryForm(data.byId.get(el.dataset.id)),
+  viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(data.byId.get(e.clientId), e); },
   clientMenu: (el) => {
     const c = data.byId.get(el.dataset.id);
     const items = [
-      { label: 'تقرير العميل', icon: 'chart', run: () => go(`#/reports/${encodeURIComponent(c.id)}`) },
       { label: 'تعديل البيانات', icon: 'edit', run: () => clientForm(c) },
     ];
     items.push({ label: 'حذف العميل', icon: 'trash', danger: true, run: async () => {
       const n = data.entries.filter((e) => e.clientId === c.id).length;
-      if (await confirmBox(`حذف ${c.name} وكل قيوده؟`, `سيُحذف ${num(n)} قيداً. يمكنك الاسترجاع لاحقاً من النسخ الاحتياطية.`, 'حذف', true)) {
+      if (await confirmBox(`حذف ${c.name} وكل قيوده نهائياً؟`, `⚠️ سيُحذف ${num(n)} قيداً ولا يمكن استعادتها بعد الحذف.\nستظهر في التقارير أنها حُذفت مع تفاصيلها.`, 'حذف نهائياً', true)) {
         await db.deleteClient(c.id); go('#/'); toast('حُذف العميل');
       }
     } });
     actionMenu(items);
   },
+  shareMenu: (el) => actionMenu([
+    { label: 'مشاركة كصورة', icon: 'share', run: () => actions.shareImage(el) },
+    { label: 'تصدير ملف Excel (CSV)', icon: 'file', run: () => actions.exportCsv(el) },
+  ]),
+  shareImage: (el) => shareReportImage(el.dataset.id || '').catch((e) => toast('تعذّر إنشاء الصورة: ' + e.message, 'bad')),
   exportCsv: (el) => {
-    const fixed = el.dataset.id ? data.byId.get(el.dataset.id) : null;
-    const scope = fixed?.id || ui.reportClient;
-    const es = scope ? data.entries.filter((e) => e.clientId === scope) : data.entries;
-    const name = scope ? data.byId.get(scope)?.name : 'كل العملاء';
-    const title = `تقرير ${ui.period === 'week' ? 'أسبوعي' : 'شهري'} — ${name}`;
-    shareOrDownload(`ANAS-report-${ui.period}.csv`, rep.csv(rep.series(es, ui.period, 12), ui.period, title), 'text/csv');
+    const { scope, es, name } = reportScope(el.dataset.id || '');
+    const r = reportData(es);
+    const { list, unit, custom, daily, cur } = r;
+    const dels = deletedIn(scope, cur.from, cur.to).map((d) => ({ ...d, clientName: deletedName(d) }));
+    const title = daily ? `تقرير يومي ${ui.day} — ${name}` : custom ? `تقرير من ${ui.from} إلى ${ui.to} — ${name}` : `${reportKind(r)} — ${name}`;
+    const file = daily ? `ANAS-report-day-${ui.day}.csv` : custom ? `ANAS-report-${ui.from}_${ui.to}.csv` : `ANAS-report-${ui.period}.csv`;
+    shareOrDownload(file, rep.csv(list, unit, title, dels), 'text/csv');
   },
+  rangePreset: (el) => { rangePreset(el.dataset.val); render(); },
   syncTap: () => {
     const s = sync.state.status;
     if (s === 'needsAuth') auth.signIn({ silent: true });
@@ -471,6 +663,13 @@ const actions = {
 
 const changeActions = {
   reportClient: (el) => { ui.reportClient = el.value; render(); },
+  setDay: (el) => { if (el.value) { ui.day = el.value > today() ? today() : el.value; render(); } },
+  setRange: (el) => {
+    if (!el.value) return;   // مسح الحقل لا يغيّر الفترة
+    ui[el.dataset.key] = el.value;
+    if (ui.from > ui.to) [ui.from, ui.to] = [ui.to, ui.from];
+    render();
+  },
   setCurrency: (el) => { settings.currency = el.value; render(); },
   setDigits: (el) => { settings.digits = el.value; render(); },
   setWeek: (el) => { settings.weekStart = Number(el.value); render(); },

@@ -2,7 +2,7 @@
 import { uuid, toMinor, fromMinor, parseYmd, ymd } from './util.js';
 import { dbName } from './account.js';
 
-const DB_VERSION = 1;
+const DB_VERSION = 2;   // 2: سجل القيود المحذوفة
 let dbPromise;
 const listeners = new Set();
 
@@ -14,12 +14,15 @@ function open() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(dbName(), DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (ev) => {
       const db = req.result;
-      db.createObjectStore('clients', { keyPath: 'id' });
-      const entries = db.createObjectStore('entries', { keyPath: 'id' });
-      entries.createIndex('clientId', 'clientId');
-      db.createObjectStore('backups', { keyPath: 'id' });
+      if (ev.oldVersion < 1) {
+        db.createObjectStore('clients', { keyPath: 'id' });
+        const entries = db.createObjectStore('entries', { keyPath: 'id' });
+        entries.createIndex('clientId', 'clientId');
+        db.createObjectStore('backups', { keyPath: 'id' });
+      }
+      if (ev.oldVersion < 2) db.createObjectStore('deleted', { keyPath: 'id' });   // سجل دائم لا يُمسح
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -89,38 +92,54 @@ export function saveClient({ id, name, notes = '' }) {
   });
 }
 
-/** حذف العميل وكل قيوده في معاملة واحدة. */
+/** سجل الحذف: نسخة من القيد كما كان، مع اسم العميل ووقت الحذف. لا يُمسح أبداً. */
+const logDeleted = (tx, entry, clientName, now, reason) =>
+  tx.objectStore('deleted').put({ ...entry, clientName: clientName || '', deletedAt: now, reason });
+
+/** حذف العميل وكل قيوده في معاملة واحدة (وتسجيل كل قيد محذوف). */
 export function deleteClient(id) {
-  return write(['clients', 'entries'], (tx) => {
-    tx.objectStore('clients').delete(id);
-    const idx = tx.objectStore('entries').index('clientId');
-    idx.openKeyCursor(IDBKeyRange.only(id)).onsuccess = (e) => {
-      const cur = e.target.result;
-      if (cur) { tx.objectStore('entries').delete(cur.primaryKey); cur.continue(); }
+  return write(['clients', 'entries', 'deleted'], (tx) => {
+    const now = Date.now();
+    tx.objectStore('clients').get(id).onsuccess = (ev) => {
+      const name = ev.target.result?.name;
+      tx.objectStore('clients').delete(id);
+      tx.objectStore('entries').index('clientId').openCursor(IDBKeyRange.only(id)).onsuccess = (e) => {
+        const cur = e.target.result;
+        if (!cur) return;
+        logDeleted(tx, cur.value, name, now, 'client');
+        cur.delete();
+        cur.continue();
+      };
     };
   });
 }
 
 // ---- القيود ----
-export function saveEntry({ id, clientId, date, qty, amount, note = '' }) {
+/** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط. */
+export function addEntry({ clientId, date, qty, amount, note = '' }) {
   return write(['entries', 'clients'], (tx) => {
-    const store = tx.objectStore('entries');
     const now = Date.now();
-    const data = { clientId, date, qty: Math.round(qty * 100) / 100, amount: toMinor(amount), note: note.trim() };
-    if (id) {
-      store.get(id).onsuccess = (e) => { if (e.target.result) store.put({ ...e.target.result, ...data, updatedAt: now }); };
-    } else {
-      store.add({ id: uuid(), ...data, createdAt: now, updatedAt: now });
-    }
+    tx.objectStore('entries').add({ id: uuid(), clientId, date, qty: Math.round(qty * 100) / 100,
+      amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now });
     touchClient(tx, clientId, now);
   });
 }
 
+/** حذف نهائي: لا يمكن استعادة القيد، ويبقى أثره في سجل الحذف. */
 export function deleteEntry(entry) {
-  return write(['entries', 'clients'], (tx) => {
-    tx.objectStore('entries').delete(entry.id);
-    touchClient(tx, entry.clientId, Date.now());
+  return write(['entries', 'clients', 'deleted'], (tx) => {
+    const now = Date.now();
+    tx.objectStore('clients').get(entry.clientId).onsuccess = (ev) => {
+      logDeleted(tx, entry, ev.target.result?.name, now, 'entry');
+      tx.objectStore('entries').delete(entry.id);
+      touchClient(tx, entry.clientId, now);
+    };
   });
+}
+
+export async function allDeleted() {
+  const db = await open();
+  return result(db.transaction('deleted').objectStore('deleted').getAll());
 }
 
 function touchClient(tx, clientId, now) {
@@ -131,8 +150,11 @@ function touchClient(tx, clientId, now) {
 // ---- اللقطة (متوافقة مع صيغة تطبيق iOS: BackupSnapshot) ----
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
+const isoDate = (d) => iso(new Date(parseYmd(d).getTime() + 12 * 3600e3).getTime());   // منتصف النهار لتفادي انزياح المنطقة الزمنية
+const money2 = (minor) => (minor / 100).toFixed(2).replace(/\.?0+$/, '') || '0';
+
 export async function makeSnapshot() {
-  const [clients, entries] = await Promise.all([allClients(), allEntries()]);
+  const [clients, entries, deleted] = await Promise.all([allClients(), allEntries(), allDeleted()]);
   const byClient = new Map(clients.map((c) => [c.id, []]));
   for (const e of entries) byClient.get(e.clientId)?.push(e);
   return {
@@ -156,6 +178,12 @@ export async function makeSnapshot() {
             createdAt: iso(e.createdAt), updatedAt: iso(e.updatedAt),
           })),
       })),
+    // سجل القيود المحذوفة (حقل إضافي؛ تتجاهله النسخ الأقدم من التطبيق).
+    deletedEntries: deleted.sort((a, b) => a.deletedAt - b.deletedAt).map((d) => ({
+      id: d.id.toUpperCase(), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
+      date: isoDate(d.date), quantity: d.qty, amountReceived: money2(d.amount), note: d.note,
+      createdAt: iso(d.createdAt), deletedAt: iso(d.deletedAt), reason: d.reason || 'entry',
+    })),
   };
 }
 
@@ -163,7 +191,8 @@ export async function makeSnapshot() {
 export function contentOf(snapshot) {
   const clients = [...snapshot.clients].sort((a, b) => a.id.localeCompare(b.id))
     .map((c) => ({ ...c, entries: [...c.entries].sort((a, b) => a.id.localeCompare(b.id)) }));
-  return JSON.stringify(clients);
+  const deleted = [...(snapshot.deletedEntries || [])].sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify({ clients, deleted });
 }
 
 export function validateSnapshot(s) {
@@ -172,17 +201,30 @@ export function validateSnapshot(s) {
   return s;
 }
 
-/** استبدال كل البيانات بمحتوى النسخة في معاملة واحدة: إما أن تنجح كلها أو لا يتغير شيء. */
-export function restoreSnapshot(snapshot) {
+/**
+ * استبدال كل البيانات بمحتوى النسخة في معاملة واحدة: إما أن تنجح كلها أو لا يتغير شيء.
+ * سجل الحذف يُدمج ولا يُستبدل، والقيد المحذوف لا يعود حتى لو كان في نسخة أقدم.
+ */
+export async function restoreSnapshot(snapshot) {
   validateSnapshot(snapshot);
-  return write(['clients', 'entries'], (tx) => {
-    const cs = tx.objectStore('clients'), es = tx.objectStore('entries');
+  const deletedIds = new Set((await allDeleted()).map((d) => d.id));
+  return write(['clients', 'entries', 'deleted'], (tx) => {
+    const cs = tx.objectStore('clients'), es = tx.objectStore('entries'), ds = tx.objectStore('deleted');
+    for (const d of snapshot.deletedEntries ?? []) {
+      const id = String(d.id).toLowerCase();
+      deletedIds.add(id);
+      ds.put({ id, clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
+        qty: Number(d.quantity) || 0, amount: toMinor(Number(d.amountReceived) || 0), note: d.note ?? '',
+        createdAt: Date.parse(d.createdAt) || 0, updatedAt: Date.parse(d.createdAt) || 0,
+        deletedAt: Date.parse(d.deletedAt) || Date.now(), reason: d.reason || 'entry' });
+    }
     cs.clear(); es.clear();
     for (const c of snapshot.clients) {
       const cid = String(c.id).toLowerCase();
       cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '',
         createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() });
       for (const e of c.entries ?? []) {
+        if (deletedIds.has(String(e.id).toLowerCase())) continue;
         es.put({ id: String(e.id).toLowerCase(), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });

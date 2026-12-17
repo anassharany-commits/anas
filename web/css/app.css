@@ -141,3 +141,19 @@ body.auth-mode .tabbar { display: none; }
 .auth-info p { display: flex; gap: 10px; margin: 0; align-items: flex-start; }
 .auth-info .ic { color: var(--accent); margin-top: 1px; }
 .btn:disabled { opacity: .6; }
+/* الفترة المحددة في التقارير */
+.chips { display: flex; gap: 8px; overflow-x: auto; margin: -6px 0 14px; padding-bottom: 2px; scrollbar-width: none; }
+.chip { flex: none; border: 0; background: var(--fill); color: var(--accent); border-radius: 16px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
+.chip:active { opacity: .7; }
+.chart.dense { gap: 1px; }
+.chart .bar-col span { white-space: nowrap; }
+/* القيود المقفلة والمحذوفة */
+.dialog p { white-space: pre-line; }
+.foot .ic { vertical-align: -2px; }
+.deleted .title { text-decoration: line-through; text-decoration-color: var(--danger); }
+.deleted b.mono { color: var(--danger); text-decoration: line-through; }
+.report-btn { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 14px; }
+/* صورة التقرير */
+.share-img { background: var(--accent-bg) !important; color: var(--accent) !important; font-weight: 600; }
+.report-preview { display: block; width: 100%; max-height: 62vh; object-fit: contain; border-radius: 12px; margin: 4px 0 14px; background: #f2f2f7; }
+.sheet .btn + .foot { margin-top: 10px; }
