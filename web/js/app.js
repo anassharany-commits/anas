@@ -4,6 +4,7 @@ import * as sync from './sync.js';
 import * as rep from './reports.js';
 import { auth } from './drive.js';
 import * as acct from './account.js';
+import * as pin from './pin.js';
 import { icon } from './icons.js';
 import { esc, money, num, pct, parseNumber, settings, CURRENCIES, today, fmtDate, fmtDateTime, relTime } from './util.js';
 
@@ -388,6 +389,15 @@ function vSettings() {
     </div>
     <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك. بعد تسجيل الخروج تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك.</p>
 
+    <div class="sec-head"><span>قفل التطبيق</span></div>
+    <div class="group">${pin.enabled() ? `
+      <div class="row">${icon('lock', 18)}<span class="grow">رمز PIN مفعّل</span><span class="tone-success">✓</span></div>
+      <button class="row link" data-act="pinChange">${icon('edit', 18)}<span class="grow">تغيير الرمز</span></button>
+      <button class="row danger" data-act="pinDisable">${icon('trash', 18)}<span class="grow">إيقاف الرمز</span></button>` : `
+      <button class="row link" data-act="pinCreate">${icon('lock', 18)}<span class="grow">إنشاء رمز PIN</span>${icon('forward', 16, 'chev')}</button>`}
+    </div>
+    <p class="foot">يُطلب الرمز (${num(pin.LENGTH)} أرقام) عند كل فتح للتطبيق، وبعد ساعة من عدم الاستخدام. إذا نسيته، تتحقق بحساب Google نفسه ثم تنشئ رمزاً جديداً.</p>
+
     <div class="sec-head"><span>حالة النسخ الاحتياطي</span></div>
     <div class="group" id="syncBox">${syncBoxHtml()}</div>
 
@@ -510,7 +520,19 @@ function clientForm(client) {
     f.onsubmit = async (e) => {
       e.preventDefault();
       if (!el['name'].value.trim()) { const er = $('.err', w); er.textContent = 'أدخل اسم العميل'; er.hidden = false; return; }
-      const id = await db.saveClient({ id: client?.id, name: el['name'].value, notes: el['notes'].value });
+      // منع تكرار الأسماء: يُقارن بعد توحيد المسافات والحروف المتشابهة (أ/إ/آ/ا، ة/ه، ى/ي).
+      const er = $('.err', w);
+      const dup = data.clients.find((c) => c.id !== client?.id && db.nameKey(c.name) === db.nameKey(el['name'].value));
+      if (dup) {
+        er.innerHTML = `يوجد عميل بنفس الاسم: «${esc(dup.name)}». اختر اسماً مختلفاً. <a href="#/c/${encodeURIComponent(dup.id)}" data-open-dup>فتح العميل الموجود</a>`;
+        er.hidden = false;
+        $('[data-open-dup]', er).onclick = () => close();
+        el['name'].focus();
+        return;
+      }
+      let id;
+      try { id = await db.saveClient({ id: client?.id, name: el['name'].value, notes: el['notes'].value }); }
+      catch (err) { er.textContent = err.message; er.hidden = false; return; }   // حماية إضافية من قاعدة البيانات
       close();
       if (!client) go(`#/c/${encodeURIComponent(id)}`);
     };
@@ -624,6 +646,44 @@ function entryView(client, entry) {
     };
   });
 }
+// ---------------------------------------------------------------- رمز PIN
+/** نافذة إدخال الرمز. mode: create | change | disable */
+function pinSheet(mode) {
+  sheet(`<div class="pin-sheet"><div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>رمز PIN</b><span></span></div><div data-pad></div></div>`, (w, close) => {
+    $('[data-close]', w).onclick = close;
+    let step = mode === 'create' ? 'new' : 'old', first = '';
+    const titles = { old: 'أدخل الرمز الحالي', new: `أدخل رمزاً جديداً من ${num(pin.LENGTH)} أرقام`, confirm: 'أعد إدخال الرمز للتأكيد' };
+    const ctl = pin.pad($('[data-pad]', w), {
+      title: titles[step], sub: '', lockout: step === 'old',
+      onSubmit: async (p) => {
+        if (step === 'old') {
+          const err = await pin.verify(p);
+          if (err) return err;
+          if (mode === 'disable') { pin.clearPin(); close(); toast('أُوقف رمز PIN'); render(); return; }
+          step = 'new'; ctl.set(titles.new); return;
+        }
+        if (step === 'new') {
+          if (/^(\d)\1+$/.test(p) || '0123456789'.includes(p) || '9876543210'.includes(p)) return 'رمز سهل التخمين، اختر رمزاً آخر';
+          first = p; step = 'confirm'; ctl.set(titles.confirm); return;
+        }
+        if (p !== first) { step = 'new'; first = ''; ctl.set(titles.new, '', 'الرمزان غير متطابقين، أعد المحاولة'); return; }
+        await pin.setPin(p);
+        close(); toast(mode === 'create' ? 'فُعّل رمز PIN' : 'تغيّر رمز PIN', 'ok'); render();
+      },
+    });
+  });
+}
+
+/** نسيت الرمز: إثبات الهوية بتسجيل الدخول بنفس حساب Google، ثم يُلغى الرمز. */
+async function pinForgot() {
+  if (!navigator.onLine) { toast('استعادة الرمز تحتاج اتصالاً بالإنترنت', 'bad'); return; }
+  const ask = confirmBox('نسيت رمز PIN؟', `للتأكد أنك صاحب الحساب، سجّل الدخول بحساب Google نفسه:\n${acct.current()?.email || ''}\nبعدها يُلغى الرمز ويمكنك إنشاء رمز جديد من الإعدادات.`, 'متابعة إلى Google');
+  [...document.querySelectorAll('.sheet-wrap')].pop()?.classList.add('over-lock');   // فوق شاشة القفل فقط هذه النافذة
+  if (!(await ask)) return;
+  sessionStorage.setItem('pin.reset', acct.current().uid);
+  try { auth.signIn({ chooseAccount: true }); } catch (e) { toast(e.message, 'bad'); }
+}
+
 // ---------------------------------------------------------------- الإجراءات
 async function shareOrDownload(name, text, type) {
   const file = new File([text], name, { type });
@@ -676,6 +736,9 @@ const actions = {
     shareOrDownload(file, rep.csv(list, unit, title, dels), 'text/csv');
   },
   rangePreset: (el) => { rangePreset(el.dataset.val); render(); },
+  pinCreate: () => pinSheet('create'),
+  pinChange: () => pinSheet('change'),
+  pinDisable: () => pinSheet('disable'),
   syncTap: () => {
     const s = sync.state.status;
     if (s === 'needsAuth') auth.signIn({ silent: true });
@@ -777,10 +840,21 @@ async function boot() {
 
   // العودة من صفحة Google: تبدأ جلسة الحساب أو تتجدد.
   const redirect = await auth.handleRedirect();
+  // «نسيت الرمز»: نجح الدخول بنفس الحساب ← يُلغى الرمز.
+  const resetUid = sessionStorage.getItem('pin.reset');
+  let pinWasReset = false;
+  if (resetUid && redirect) {
+    sessionStorage.removeItem('pin.reset');
+    if (redirect.ok && acct.current()?.uid === resetUid) { pin.clearPin(); pinWasReset = true; }
+  }
   if (redirect?.ok && redirect.newSession) { location.reload(); return; }   // بداية نظيفة لبيانات هذا الحساب
 
   // لا شيء يُفتح قبل تسجيل الدخول.
   if (!acct.current()) { vAuth(redirect && !redirect.ok ? redirect.error : ''); return; }
+  // قفل PIN قبل عرض أي بيانات (عند كل فتح، وبعد ساعة بلا استخدام).
+  // العودة من صفحة Google (تجديد الجلسة) داخل نفس الجلسة لا تعيد طلب الرمز.
+  pin.init(pinForgot, { fresh: !redirect });
+  if (pinWasReset) toast('أُلغي رمز PIN — يمكنك إنشاء رمز جديد من الإعدادات', 'ok');
   if (redirect && !redirect.ok && redirect.error) toast(redirect.error, 'bad');
   if (redirect?.ok && redirect.noDrive) toast('لم تُمنح صلاحية Google Drive، فالنسخ الاحتياطي متوقف', 'bad');
   if (redirect?.ok && redirect.firstLink) sync.accountDidChange();

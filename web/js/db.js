@@ -74,8 +74,30 @@ export async function entriesFor(clientId) {
 
 // ---- العملاء ----
 // أرقام الجوال أُلغيت من التطبيق: لا تُحفظ، ويُمسح أي رقم قديم عند أي تعديل.
-export function saveClient({ id, name, notes = '' }) {
+/**
+ * مفتاح مقارنة الأسماء لمنع التكرار: يتجاهل المسافات الزائدة وحالة الأحرف والتشكيل والتطويل،
+ * ويوحّد (أ إ آ ← ا) و(ى ← ي) و(ة ← ه). فـ«مؤسسة  النور» و«مؤسسه النور» اسم واحد.
+ */
+export const nameKey = (s) => String(s ?? '').normalize('NFKC').toLowerCase()
+  .replace(/[ً-ٰٟـ]/g, '')
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .replace(/\s+/g, ' ').trim();
+
+export class DuplicateNameError extends Error {
+  constructor(existing) { super(`يوجد عميل بنفس الاسم: «${existing}»`); this.existing = existing; }
+}
+
+/** الاسم مستخدم لعميل آخر؟ يرجع اسم العميل الموجود أو null. */
+export async function duplicateName(name, exceptId) {
+  const k = nameKey(name);
+  return (await allClients()).find((c) => c.id !== exceptId && nameKey(c.name) === k)?.name ?? null;
+}
+
+export async function saveClient({ id, name, notes = '' }) {
   const phone = '';
+  name = name.replace(/\s+/g, ' ').trim();
+  const dup = await duplicateName(name, id);
+  if (dup) throw new DuplicateNameError(dup);
   return write(['clients'], (tx) => {
     const store = tx.objectStore('clients');
     const now = Date.now();
