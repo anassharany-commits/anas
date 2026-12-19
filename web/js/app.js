@@ -124,10 +124,10 @@ function renderClientList() {
   const month = rep.currentRange('month');
   const q = ui.search.trim();
   let list = data.clients.filter((c) => !q || c.name.includes(q));
-  const totals = new Map(), last = new Map(), counts = new Map(), qty = new Map(), amount = new Map();
+  const totals = new Map(), mQty = new Map(), last = new Map(), counts = new Map(), qty = new Map(), amount = new Map();
   const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
   for (const e of data.entries) {
-    if (e.date >= month.from && e.date < month.to) add(totals, e.clientId, e.amount);
+    if (e.date >= month.from && e.date < month.to) { add(totals, e.clientId, e.amount); add(mQty, e.clientId, e.qty); }
     if (!last.has(e.clientId) || e.date > last.get(e.clientId)) last.set(e.clientId, e.date);
     add(counts, e.clientId, 1); add(qty, e.clientId, e.qty); add(amount, e.clientId, e.amount);
   }
@@ -136,13 +136,10 @@ function renderClientList() {
   const desc = (m) => (a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b);
   list.sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
     recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
-  // العمود الأيسر يعرض القيمة التي رُتّب بها
-  const endCol = (c) => ({
-    count: [num(counts.get(c.id) || 0), 'قيد'],
-    qty: [num(qty.get(c.id) || 0), 'إجمالي الكمية'],
-    amount: [money(amount.get(c.id) || 0), 'الإجمالي'],
-    recent: [relTime(c.updatedAt), 'آخر تحديث'],
-  }[ui.sort] || [money(totals.get(c.id) || 0), 'هذا الشهر']);
+  // عمودا الكميات والرصيد: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
+  const allTime = ['count', 'qty', 'amount'].includes(ui.sort);
+  const qtyOf = (c) => (allTime ? qty : mQty).get(c.id) || 0;
+  const balOf = (c) => (allTime ? amount : totals).get(c.id) || 0;
 
   if (!can.viewEntries) {   // يضيف فقط: أسماء العملاء بلا قيود ولا مجاميع
     box.innerHTML = list.length ? `<div class="group">${list.sort(byName).map((c) => `
@@ -151,14 +148,19 @@ function renderClientList() {
       : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
     return;
   }
-  box.innerHTML = list.length ? `<div class="group">${list.map((c) => `
+  box.innerHTML = list.length ? `<div class="group">
+    <div class="row list-head"><span class="avatar-space"></span><span class="grow">العميل</span>
+      <span class="num-col">الكميات</span><span class="num-col">الرصيد</span><span class="chev-space"></span></div>
+    ${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
       <span class="avatar">${esc([...c.name][0] || '؟')}</span>
       <span class="grow"><span class="title">${esc(c.name)}</span>
-        <span class="muted xs">${last.has(c.id) ? `آخر قيد: ${fmtDate(last.get(c.id), { day: 'numeric', month: 'short' })} · ${num(counts.get(c.id))} قيد` : 'لا توجد قيود'}</span></span>
-      <span class="end-col"><b class="mono">${endCol(c)[0]}</b><span class="muted xs">${endCol(c)[1]}</span></span>
+        <span class="muted xs">${last.has(c.id) ? `${num(counts.get(c.id))} قيد` : 'لا توجد قيود'}</span></span>
+      <span class="num-col"><b class="mono">${num(qtyOf(c))}</b></span>
+      <span class="num-col"><b class="mono">${money(balOf(c))}</b></span>
       ${icon('forward', 16, 'chev')}
-    </a>`).join('')}</div>`
+    </a>`).join('')}</div>
+    <p class="foot">الكميات والرصيد ${allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}.</p>`
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
 }
 

@@ -272,3 +272,17 @@ body.no-clients .tabbar a[data-tab="clients"] { display: none; }
 .badge-used { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: color-mix(in srgb, var(--success, #30d158) 18%, transparent); color: var(--success, #30d158); white-space: nowrap; }
 .tag-new { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); vertical-align: middle; }
 .report-row .title { font-size: 15px; }
+
+/* قائمة العملاء: عمودا الكميات والرصيد (عرض ثابت حتى يقع العنوان فوق أرقامه) */
+.num-col { flex: 0 0 72px; width: 72px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num-col + .num-col { flex-basis: 128px; width: 128px; }
+.list-head { min-height: 34px !important; padding-block: 6px !important; font-size: 12px; color: var(--muted); }
+.list-head .avatar-space { width: 40px; flex: 0 0 40px; }
+.list-head .chev-space { width: 16px; flex: 0 0 16px; }
+#clientList .grow { min-width: 0; }
+#clientList .grow .muted.xs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 420px) {
+  .num-col { flex-basis: 52px; width: 52px; }
+  .num-col + .num-col { flex-basis: 104px; width: 104px; }
+  .num-col b { font-size: 14px; }
+}
