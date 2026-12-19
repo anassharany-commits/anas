@@ -38,6 +38,7 @@ export const STATUS = {
   offline: ['بانتظار الاتصال — التعديلات محفوظة على الجهاز', 'cloud-off', 'warning', 'دون اتصال'],
   needsAuth: ['انتهت الجلسة — اضغط للمزامنة', 'cloud-lock', 'warning', 'اضغط للمزامنة'],
   denied: ['لا تملك صلاحية على هذا الدفتر', 'user-exclamation', 'danger', 'بلا صلاحية'],
+  rejected: ['بعض ما أضفته لم يُرفع — صلاحيتك لا تسمح به', 'user-exclamation', 'warning', 'لم يُرفع'],
   error: ['تعذّرت المزامنة — البيانات آمنة على الجهاز', 'cloud-x', 'danger', 'فشل المزامنة'],
 };
 export const subscribe = (fn) => subs.add(fn);
@@ -165,6 +166,11 @@ const toWrite = (L, { col, id, rec }, precondition) => ({
 });
 const stripLocal = ({ id, ...rest }) => rest;
 
+// ما رفضه الخادم من إضافات المستخدم المضاف (تغيّرت صلاحيته): يبقى على جهازه، ولا يوقف رفع غيره،
+// ويُعاد إرساله إن تغيّرت الصلاحيات.
+const rejected = () => { try { return JSON.parse(lsGet('cloud.rejected')) || []; } catch { return []; } };
+const setRejected = (list) => lsSet('cloud.rejected', list.length ? JSON.stringify(list) : null);
+
 async function push(L) {
   const shared = !!acct.ledger();
   for (let guard = 0; guard < 50; guard++) {
@@ -176,40 +182,56 @@ async function push(L) {
       continue;
     }
     // المستخدم المضاف: يرفع الجديد فقط (القيود، والعملاء إن كان مسموحاً له)، كل واحد مرة واحدة (إنشاء لا تعديل).
+    const rej = rejected();
+    const reject = (it) => { if (!rej.some((r) => r.col === it.col && r.id === it.id)) rej.push({ col: it.col, id: it.id }); };
     for (const it of items) {
-      const allowed = it.rec && ((it.col === 'entries' && acct.can.addEntry) || (it.col === 'clients' && acct.can.addClient));
-      if (allowed) {
+      const isNew = it.rec && (it.col === 'entries' || it.col === 'clients');
+      const clientRejected = it.col === 'entries' && rej.some((r) => r.col === 'clients' && r.id === it.rec?.clientId);
+      const allowed = isNew && !clientRejected
+        && (it.col === 'entries' ? acct.can.addKind(db.kindOf(it.rec)) : acct.can.addClient);
+      if (isNew && !allowed) reject(it);
+      else if (allowed) {
         try { await commit([toWrite(L, it, { exists: false })]); }
         catch (e) {
-          // ربما رُفع سابقاً وانقطع الرد: إن كان موجوداً فقد تم.
-          if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'PERMISSION_DENIED'].includes(e.code)) throw e;
+          if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'PERMISSION_DENIED'].includes(e.code)) { setRejected(rej); throw e; }
+          // ربما رُفع سابقاً وانقطع الرد: إن كان موجوداً فقد تم. وإلا فالخادم رفضه.
           const exists = await call(`/ledgers/${L}/${it.col}/${it.id}`).catch(() => null);
-          if (!exists) throw e;
+          if (!exists) reject(it);
         }
       }
       await db.outboxDone([it]);
     }
+    setRejected(rej);
   }
 }
 
 async function pull(L) {
   for (const col of ['clients', 'entries', 'deleted']) {
     const ck = `cloud.cur.${L}.${col}`;
-    for (let guard = 0; guard < 100; guard++) {
-      const cur = Number(lsGet(ck)) || 0;
-      const from = new Date(Math.max(0, cur - OVERLAP)).toISOString();
+    const cur = Number(lsGet(ck)) || 0;
+    const from = new Date(Math.max(0, cur - OVERLAP)).toISOString();
+    let max = cur, after = null;
+    // الصفحة التالية تبدأ بعد آخر مستند بالضبط (الوقت ثم الاسم)، فلا تتكرر الصفحة نفسها
+    // حتى لو رُفع أكثر من PAGE سجل في اللحظة نفسها.
+    for (let guard = 0; guard < 2000; guard++) {
       const res = await call(`/ledgers/${L}:runQuery`, { structuredQuery: {
         from: [{ collectionId: col }],
         where: { fieldFilter: { field: { fieldPath: 'syncAt' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: from } } },
-        orderBy: [{ field: { fieldPath: 'syncAt' }, direction: 'ASCENDING' }],
+        orderBy: [{ field: { fieldPath: 'syncAt' }, direction: 'ASCENDING' }, { field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        ...(after ? { startAt: { values: after, before: false } } : {}),
         limit: PAGE,
       } });
-      const docs = (res || []).filter((x) => x.document).map((x) => docData(x.document));
+      const raw = (res || []).filter((x) => x.document).map((x) => x.document);
+      const docs = raw.map(docData);
       if (docs.length) await db.applyRemote(col, docs);
-      const last = docs.length ? Date.parse(docs[docs.length - 1].syncAt) : cur;
-      if (last > cur) lsSet(ck, last);
-      if (docs.length < PAGE || last - OVERLAP <= cur - OVERLAP) break;
+      const last = raw[raw.length - 1];
+      if (last) {
+        after = [last.fields.syncAt, { referenceValue: last.name }];
+        max = Math.max(max, Date.parse(docs[docs.length - 1].syncAt) || 0);
+      }
+      if (raw.length < PAGE) break;
     }
+    if (max > cur) lsSet(ck, max);
   }
 }
 
@@ -233,6 +255,9 @@ async function checkMembership() {
   const perms = acct.normPerms(doc.perms?.[email], role);
   if (role !== l.role || doc.ownerName !== l.ownerName || JSON.stringify(perms) !== JSON.stringify(l.perms)) {
     acct.setLedger({ ...l, role, perms, ownerName: doc.ownerName || l.ownerName });
+    // الصلاحيات تغيّرت: نعيد محاولة ما رُفض سابقاً (العملاء أولاً ثم قيودهم).
+    const rej = rejected();
+    if (rej.length) { setRejected([]); await db.outboxRequeue([...rej].sort((a, b) => (a.col === 'clients' ? -1 : 1) - (b.col === 'clients' ? -1 : 1))); }
     onRoleChange?.();
   }
 }
@@ -254,7 +279,8 @@ export async function syncNow() {
     await pull(L);
     if (!acct.ledger() && await db.ensureNumbers()) await push(L);   // ترقيم ما وصل من المستخدمين المضافين
     lsSet('cloud.last', Date.now());
-    setState('ok');
+    const rej = acct.ledger() ? rejected().length : 0;
+    setState(rej ? 'rejected' : 'ok', rej ? `${rej} لم يُرفع إلى صاحب الدفتر. اطلب منه إعادة الصلاحية، ويُرفع تلقائياً بعدها.` : '');
   } catch (e) {
     if (e.code === 'revoked') { setState('denied', e.message); onRevoked?.(e.message); }
     else setState(e.code === 'auth' ? 'needsAuth' : e.code === 'offline' || !navigator.onLine ? 'offline' : e.code === 'PERMISSION_DENIED' ? 'denied' : 'error', e.message);

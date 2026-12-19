@@ -81,6 +81,14 @@ export async function outboxDone(items) {
   for (const it of items) s.get(it.key).onsuccess = (e) => { if (e.target.result?.v === it.v) s.delete(it.key); };
   await done(tx);
 }
+/** إعادة سجلات إلى صندوق الإرسال (ما رفضه الخادم سابقاً، بعد تغيّر الصلاحيات). */
+export async function outboxRequeue(list) {
+  if (!list.length) return;
+  const db = await open();
+  const tx = db.transaction('outbox', 'readwrite');
+  for (const { col, id } of list) queue(tx, col, id);
+  await done(tx);
+}
 export async function outboxCount() {
   const db = await open();
   return result(db.transaction('outbox').objectStore('outbox').count());

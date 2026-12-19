@@ -593,7 +593,7 @@ function vUsers() {
     <button class="btn primary wide" data-act="addUser" style="margin-top:12px">${icon('plus', 18)} إضافة مستخدم</button>
     <div class="sec-head"><span>الصلاحيات المتاحة</span></div>
     <div class="group">${Object.values(acct.CAPS).map(([l, h]) => `<div class="row"><span class="grow"><b>${esc(l)}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
-    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. تعديل العملاء وحذفهم وحذف القيود والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
+    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. تعديل العملاء وحذفهم وحذف القيود والنسخ الاحتياطي لك وحدك. الصلاحيات والتواريخ المسموحة محمية في الخادم أيضاً، أما الحد اليومي فيطبّقه التطبيق.</p>
   </div>`;
 }
 
@@ -1316,7 +1316,8 @@ async function wipeLocal(me) {
   await db.close();
   await Promise.all(names.map((n) => new Promise((res) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = r.onerror = r.onblocked = () => res(); })));
   for (const k of Object.keys(localStorage)) {
-    if (prefix ? k.startsWith(prefix) : !k.startsWith('u.') && !k.startsWith('acct.')) localStorage.removeItem(k);
+    // abs.… مفاتيح تطبيق SAAD على نفس الموقع: لا تُمس.
+    if (prefix ? k.startsWith(prefix) : !k.startsWith('u.') && !k.startsWith('acct.') && !k.startsWith('abs.')) localStorage.removeItem(k);
   }
   acct.signOut();
 }
