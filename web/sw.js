@@ -13,7 +13,8 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+    // لا نمس ذاكرة تطبيق صندوق أبو سعد (abusaad-…) على نفس النطاق.
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('anas-') && k !== VERSION).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
