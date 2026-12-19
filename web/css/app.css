@@ -243,3 +243,13 @@ body.home-mode .tabbar { display: none; }
 .home-tile .grow { min-width: 0; }
 .home-welcome { margin: 2px 0 0; font-size: 17px; font-weight: 600; }
 .home-title { font-size: clamp(24px, 7.6vw, 34px); white-space: nowrap; }
+/* الدفاتر المشتركة والمستخدمون */
+.ledger-banner { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 12px; padding: 12px 14px; border: 0; border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: inherit; font: inherit; text-align: start; }
+.ledger-banner .grow { display: flex; flex-direction: column; gap: 2px; }
+.ledger-banner > .ic:first-child { color: var(--accent); flex: none; }
+.btn.sm { padding: 6px 12px; min-height: 0; font-size: 14px; }
+.row.radio { cursor: pointer; }
+.row.radio input { accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
+body[data-role="entry"] .tabbar a[data-tab="reports"],
+body[data-role="reports"] .tabbar a[data-tab="clients"] { display: none; }

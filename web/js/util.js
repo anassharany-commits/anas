@@ -1,16 +1,14 @@
 // أدوات عامة: تنسيق، أرقام عربية، تواريخ، تهريب HTML.
 
 export const settings = {
-  get currency() { return localStorage.getItem('set.currency') || 'SAR'; },
-  set currency(v) { localStorage.setItem('set.currency', v); },
+  // العملة ثابتة: الريال السعودي فقط.
+  get currency() { return 'SAR'; },
   get digits() { return localStorage.getItem('set.digits') || 'latn'; }, // latn | arab
   set digits(v) { localStorage.setItem('set.digits', v); },
   get weekStart() { return Number(localStorage.getItem('set.weekStart') ?? 6); }, // 6 = السبت
   set weekStart(v) { localStorage.setItem('set.weekStart', String(v)); },
 };
 
-export const CURRENCIES = ['SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'EGP', 'JOD', 'IQD',
-  'MAD', 'DZD', 'TND', 'LYD', 'SDG', 'YER', 'SYP', 'LBP', 'USD', 'EUR'];
 
 const locale = () => `ar-u-nu-${settings.digits}`;
 

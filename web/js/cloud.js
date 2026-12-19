@@ -1,0 +1,288 @@
+// المزامنة السحابية والمشاركة: Firebase Authentication + Firestore (واجهة REST، بلا مكتبات).
+//
+// - الجهاز يبقى المصدر الأول: كل تعديل يُحفظ محلياً فوراً (IndexedDB) ويُضاف إلى «صندوق الإرسال»،
+//   ثم يُرفع إلى Firestore عند توفر الإنترنت. والتعديلات من الأجهزة الأخرى تُسحب كل دقيقة.
+// - كل حساب له دفتر في Firestore: ledgers/{uid}، وفيه clients وentries وdeleted.
+// - المالك يضيف مستخدمين بالبريد وصلاحية (viewer | entry | reports) في ledgers/{uid}.members،
+//   ويُكتب في access/{email} حتى يعرف المستخدم المضاف أي دفاتر شاركها معه غيره.
+// - الصلاحيات تفرضها قواعد Firestore على الخادم (ملف firestore.rules)، لا الواجهة فقط.
+import { CONFIG } from './config.js';
+import * as acct from './account.js';
+import { auth } from './drive.js';
+import * as db from './db.js';
+
+const KEY = CONFIG.firebaseApiKey;
+const DOCS = `projects/${CONFIG.firebaseProjectId}/databases/(default)/documents`;
+const FS = `https://firestore.googleapis.com/v1/${DOCS}`;
+const PAGE = 300;
+const OVERLAP = 60_000;   // نعيد سحب آخر دقيقة احتياطاً لترتيب الوصول على الخادم
+
+export const configured = () => !!KEY && !KEY.startsWith('YOUR_') && !!CONFIG.firebaseProjectId;
+
+const lsGet = (n) => localStorage.getItem(acct.key(n));
+const lsSet = (n, v) => (v == null ? localStorage.removeItem(acct.key(n)) : localStorage.setItem(acct.key(n), String(v)));
+const norm = (e) => String(e || '').trim().toLowerCase();
+export const validEmail = (e) => /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(norm(e));
+
+export class CloudError extends Error {
+  constructor(status, message, code = '') { super(message); this.status = status; this.code = code; }
+}
+
+// ---------------------------------------------------------------- الحالة
+const subs = new Set();
+export const state = { status: 'idle', message: '' };   // idle | syncing | ok | offline | needsAuth | denied | error
+export const STATUS = {
+  idle: ['المزامنة جاهزة', 'cloud-check', 'accent', ''],
+  syncing: ['جارٍ المزامنة…', 'refresh', 'accent', 'مزامنة…'],
+  ok: ['البيانات متزامنة', 'cloud-check', 'success', ''],
+  offline: ['بانتظار الاتصال — التعديلات محفوظة على الجهاز', 'cloud-off', 'warning', 'دون اتصال'],
+  needsAuth: ['انتهت الجلسة — اضغط للمزامنة', 'cloud-lock', 'warning', 'اضغط للمزامنة'],
+  denied: ['لا تملك صلاحية على هذا الدفتر', 'user-exclamation', 'danger', 'بلا صلاحية'],
+  error: ['تعذّرت المزامنة — البيانات آمنة على الجهاز', 'cloud-x', 'danger', 'فشل المزامنة'],
+};
+export const subscribe = (fn) => subs.add(fn);
+function setState(s, message = '') { state.status = s; state.message = message; subs.forEach((f) => f()); }
+export const lastSync = () => Number(lsGet('cloud.last')) || 0;
+export const pending = () => db.outboxCount();
+
+// ---------------------------------------------------------------- الدخول إلى Firebase بحساب Google
+export const uid = () => lsGet('fb.uid');
+
+/** بعد العودة من Google: رمز Google يُستبدل بجلسة Firebase طويلة (تتجدد وحدها). */
+export async function linkGoogle(accessToken) {
+  if (!configured()) return;
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${KEY}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postBody: `access_token=${accessToken}&providerId=google.com`, requestUri: location.origin, returnSecureToken: true }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new CloudError(r.status, 'Firebase: ' + (j.error?.message || r.status), 'auth');
+  saveTokens(j.idToken, j.refreshToken, j.expiresIn, j.localId);
+}
+function saveTokens(id, refresh, expiresIn, user) {
+  lsSet('fb.id', id); lsSet('fb.refresh', refresh);
+  lsSet('fb.exp', Date.now() + Number(expiresIn || 3600) * 1000);
+  if (user) lsSet('fb.uid', user);
+}
+export function forget() { ['fb.id', 'fb.refresh', 'fb.exp'].forEach((n) => lsSet(n, null)); }
+
+async function idToken() {
+  if (lsGet('fb.id') && Date.now() < Number(lsGet('fb.exp')) - 60_000) return lsGet('fb.id');
+  const refresh = lsGet('fb.refresh');
+  if (!refresh) {
+    if (auth.token) { await linkGoogle(auth.token); return lsGet('fb.id'); }
+    throw new CloudError(401, 'انتهت الجلسة', 'auth');
+  }
+  const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${KEY}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 400) lsSet('fb.refresh', null);   // جلسة ملغاة: تحتاج دخولاً جديداً
+    throw new CloudError(r.status, 'انتهت الجلسة', 'auth');
+  }
+  saveTokens(j.id_token, j.refresh_token, j.expires_in, j.user_id);
+  return j.id_token;
+}
+
+// ---------------------------------------------------------------- Firestore REST
+const MSG = {
+  PERMISSION_DENIED: 'لا تملك صلاحية لهذه العملية.',
+  NOT_FOUND: 'قاعدة بيانات Firestore غير موجودة بعد.',
+  UNAUTHENTICATED: 'انتهت الجلسة',
+};
+async function call(path, body, method = body ? 'POST' : 'GET') {
+  const token = await idToken();
+  let r;
+  try {
+    r = await fetch(FS + path, {
+      method, headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new CloudError(0, 'لا يوجد اتصال بالإنترنت.', 'offline'); }
+  if (r.status === 404 && method === 'GET') return null;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const code = (Array.isArray(j) ? j[0] : j)?.error?.status || '';
+    if (r.status === 401) { lsSet('fb.id', null); throw new CloudError(401, MSG.UNAUTHENTICATED, 'auth'); }
+    throw new CloudError(r.status, MSG[code] || `Firestore: ${code || r.status}`, code);
+  }
+  return j;
+}
+const commit = (writes) => call(':commit', { writes });
+
+const enc = (v) => (v === null || v === undefined ? { nullValue: null }
+  : typeof v === 'boolean' ? { booleanValue: v }
+  : typeof v === 'number' ? (Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v })
+  : typeof v === 'string' ? { stringValue: v }
+  : Array.isArray(v) ? { arrayValue: { values: v.map(enc) } }
+  : { mapValue: { fields: encFields(v) } });
+const encFields = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => [k, enc(v)]));
+const dec = (v) => ('stringValue' in v ? v.stringValue
+  : 'integerValue' in v ? Number(v.integerValue)
+  : 'doubleValue' in v ? v.doubleValue
+  : 'booleanValue' in v ? v.booleanValue
+  : 'timestampValue' in v ? v.timestampValue
+  : 'mapValue' in v ? decFields(v.mapValue.fields || {})
+  : 'arrayValue' in v ? (v.arrayValue.values || []).map(dec) : null);
+const decFields = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, dec(v)]));
+const docData = (d) => (d ? { id: d.name.split('/').pop(), ...decFields(d.fields || {}) } : null);
+const fieldPath = (...parts) => parts.map((p) => '`' + String(p).replace(/[`\\]/g, '\\$&') + '`').join('.');
+
+/** الدفتر الحالي: المشترك النشط، أو دفتري. */
+export const ledgerId = () => acct.ledger()?.id || uid();
+
+// ---------------------------------------------------------------- الرفع والسحب
+const toWrite = (L, { col, id, rec }, precondition) => ({
+  update: { name: `${DOCS}/ledgers/${L}/${col}/${id}`, fields: encFields(rec ? stripLocal(rec) : { removed: true }) },
+  updateTransforms: [{ fieldPath: 'syncAt', setToServerValue: 'REQUEST_TIME' }],
+  ...(precondition ? { currentDocument: precondition } : {}),
+});
+const stripLocal = ({ id, ...rest }) => rest;
+
+async function push(L) {
+  const shared = !!acct.ledger();
+  for (let guard = 0; guard < 50; guard++) {
+    const items = await db.outboxTake(200);
+    if (!items.length) return;
+    if (!shared) {
+      await commit(items.map((it) => toWrite(L, it)));
+      await db.outboxDone(items);
+      continue;
+    }
+    // المستخدم المضاف: يرفع القيود الجديدة فقط، كل قيد مرة واحدة (إنشاء لا تعديل).
+    for (const it of items) {
+      if (it.col === 'entries' && it.rec && acct.can.addEntry) {
+        try { await commit([toWrite(L, it, { exists: false })]); }
+        catch (e) {
+          // ربما رُفع سابقاً وانقطع الرد: إن كان موجوداً فقد تم.
+          if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'PERMISSION_DENIED'].includes(e.code)) throw e;
+          const exists = await call(`/ledgers/${L}/entries/${it.id}`).catch(() => null);
+          if (!exists) throw e;
+        }
+      }
+      await db.outboxDone([it]);
+    }
+  }
+}
+
+async function pull(L) {
+  for (const col of ['clients', 'entries', 'deleted']) {
+    const ck = `cloud.cur.${L}.${col}`;
+    for (let guard = 0; guard < 100; guard++) {
+      const cur = Number(lsGet(ck)) || 0;
+      const from = new Date(Math.max(0, cur - OVERLAP)).toISOString();
+      const res = await call(`/ledgers/${L}:runQuery`, { structuredQuery: {
+        from: [{ collectionId: col }],
+        where: { fieldFilter: { field: { fieldPath: 'syncAt' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: from } } },
+        orderBy: [{ field: { fieldPath: 'syncAt' }, direction: 'ASCENDING' }],
+        limit: PAGE,
+      } });
+      const docs = (res || []).filter((x) => x.document).map((x) => docData(x.document));
+      if (docs.length) await db.applyRemote(col, docs);
+      const last = docs.length ? Date.parse(docs[docs.length - 1].syncAt) : cur;
+      if (last > cur) lsSet(ck, last);
+      if (docs.length < PAGE || last - OVERLAP <= cur - OVERLAP) break;
+    }
+  }
+}
+
+/** دفتري: يُنشأ مستند الدفتر في Firestore أول مرة. */
+async function ensureOwnLedger() {
+  const L = uid();
+  if (lsGet('cloud.ledgerOk') === L) return;
+  const me = acct.current();
+  const doc = await call(`/ledgers/${L}`);
+  if (!doc) await commit([{ update: { name: `${DOCS}/ledgers/${L}`, fields: encFields({ ownerEmail: me.email, ownerName: me.name, members: {} }) }, currentDocument: { exists: false } }]);
+  lsSet('cloud.ledgerOk', L);
+}
+
+/** دفتر مشترك: التحقق أن صلاحيتي ما زالت قائمة، وتحديثها إن غيّرها المالك. */
+async function checkMembership() {
+  const l = acct.ledger();
+  const doc = docData(await call(`/ledgers/${l.id}`).catch((e) => { if (e.code === 'PERMISSION_DENIED') return null; throw e; }));
+  const role = doc?.members?.[acct.current().email];
+  if (!role) throw new CloudError(403, 'أُلغيت صلاحيتك على هذا الدفتر.', 'revoked');
+  if (role !== l.role || doc.ownerName !== l.ownerName) {
+    acct.setLedger({ ...l, role, ownerName: doc.ownerName || l.ownerName });
+    onRoleChange?.();
+  }
+}
+
+// ---------------------------------------------------------------- المنسّق
+let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null;
+
+export async function syncNow() {
+  if (!configured() || !acct.current()) return;
+  if (running) { again = true; return; }
+  if (!navigator.onLine) { setState('offline'); return; }
+  running = true;
+  setState('syncing');
+  try {
+    await idToken();
+    const L = ledgerId();
+    if (acct.ledger()) await checkMembership(); else await ensureOwnLedger();
+    await push(L);
+    await pull(L);
+    lsSet('cloud.last', Date.now());
+    setState('ok');
+  } catch (e) {
+    if (e.code === 'revoked') { setState('denied', e.message); onRevoked?.(e.message); }
+    else setState(e.code === 'auth' ? 'needsAuth' : e.code === 'offline' || !navigator.onLine ? 'offline' : e.code === 'PERMISSION_DENIED' ? 'denied' : 'error', e.message);
+  } finally {
+    running = false;
+    if (again) { again = false; schedule(1000); }
+  }
+}
+export function schedule(ms = 1500) { clearTimeout(timer); timer = setTimeout(syncNow, ms); }
+
+export function start({ revoked, roleChanged } = {}) {
+  if (!configured()) return;
+  onRevoked = revoked; onRoleChange = roleChanged;
+  db.onChange((remote) => { if (!remote) schedule(); });
+  setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60_000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(300); });
+  window.addEventListener('online', () => schedule(300));
+  window.addEventListener('offline', () => setState('offline'));
+  syncNow();
+}
+
+// ---------------------------------------------------------------- المستخدمون (للمالك)
+export async function members() {
+  await idToken();
+  return docData(await call(`/ledgers/${uid()}`))?.members || {};
+}
+
+/** إضافة مستخدم أو تغيير صلاحيته (role)، أو إزالته (role = null). */
+export async function setMember(email, role) {
+  email = norm(email);
+  if (!validEmail(email)) throw new Error('البريد الإلكتروني غير صحيح.');
+  const me = acct.current();
+  if (email === me.email) throw new Error('هذا بريدك أنت (المالك).');
+  if (role && !['viewer', 'entry', 'reports'].includes(role)) throw new Error('صلاحية غير معروفة.');
+  if (!navigator.onLine) throw new Error('إدارة المستخدمين تحتاج اتصالاً بالإنترنت.');
+  await idToken();
+  await ensureOwnLedger();
+  const L = uid();
+  const info = { role, ownerName: me.name, ownerEmail: me.email };
+  await commit([
+    { update: { name: `${DOCS}/ledgers/${L}`, fields: encFields({ members: role ? { [email]: role } : {} }) },
+      updateMask: { fieldPaths: [fieldPath('members', email)] } },
+    { update: { name: `${DOCS}/access/${email}`, fields: encFields({ ledgers: role ? { [L]: info } : {} }) },
+      updateMask: { fieldPaths: [fieldPath('ledgers', L)] } },
+  ]);
+}
+
+/** الدفاتر التي شاركها معي غيري: [{id, role, ownerName, ownerEmail}] (تُحفظ نسخة للعرض دون إنترنت). */
+export async function sharedWithMe() {
+  await idToken();
+  const me = acct.current();
+  const doc = docData(await call(`/access/${encodeURIComponent(me.email)}`));
+  const list = Object.entries(doc?.ledgers || {})
+    .filter(([id, v]) => v && v.role && id !== uid())
+    .map(([id, v]) => ({ id, role: v.role, ownerName: v.ownerName || '', ownerEmail: v.ownerEmail || '' }));
+  lsSet('cloud.shared', JSON.stringify(list));
+  return list;
+}
+export const sharedCached = () => { try { return JSON.parse(lsGet('cloud.shared')) || []; } catch { return []; } };

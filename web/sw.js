@@ -3,7 +3,7 @@
 const VERSION = 'anas-v1';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/sync.js', 'js/drive.js', 'js/reports.js', 'js/util.js', 'js/icons.js', 'js/config.js', 'js/account.js', 'js/report-image.js', 'js/pin.js',
+  'js/app.js', 'js/db.js', 'js/sync.js', 'js/drive.js', 'js/reports.js', 'js/util.js', 'js/icons.js', 'js/config.js', 'js/account.js', 'js/report-image.js', 'js/pin.js', 'js/cloud.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

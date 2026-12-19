@@ -1,14 +1,17 @@
 // التخزين المحلي الدائم: IndexedDB. كل عملية كتابة معاملة (transaction) ذرّية.
 import { uuid, toMinor, fromMinor, parseYmd, ymd } from './util.js';
-import { dbName } from './account.js';
+import { dbName, can } from './account.js';
 
-const DB_VERSION = 2;   // 2: سجل القيود المحذوفة
+const NO_PERMISSION = 'ليست لديك صلاحية لهذه العملية في هذا الدفتر.';
+const mustManage = () => { if (!can.manage) throw new Error(NO_PERMISSION); };
+
+const DB_VERSION = 3;   // 2: سجل القيود المحذوفة · 3: صندوق الإرسال للمزامنة السحابية
 let dbPromise;
 const listeners = new Set();
 
-/** يُستدعى بعد كل تعديل ناجح (يستخدمه منسّق النسخ الاحتياطي والواجهة). */
+/** يُستدعى بعد كل تعديل ناجح (يستخدمه منسّق النسخ الاحتياطي والمزامنة والواجهة). remote=true: تعديل وصل من السحابة. */
 export const onChange = (fn) => listeners.add(fn);
-const notify = () => listeners.forEach((fn) => fn());
+const notify = (remote = false) => listeners.forEach((fn) => fn(remote));
 
 function open() {
   if (dbPromise) return dbPromise;
@@ -23,6 +26,7 @@ function open() {
         db.createObjectStore('backups', { keyPath: 'id' });
       }
       if (ev.oldVersion < 2) db.createObjectStore('deleted', { keyPath: 'id' });   // سجل دائم لا يُمسح
+      if (ev.oldVersion < 3) db.createObjectStore('outbox', { keyPath: 'key' });    // ما ينتظر الرفع إلى السحابة
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -41,13 +45,74 @@ const result = (req) => new Promise((resolve, reject) => {
   req.onerror = () => reject(req.error);
 });
 
-async function write(stores, fn) {
+async function write(stores, fn, remote = false) {
   const db = await open();
-  const tx = db.transaction(stores, 'readwrite');
+  const tx = db.transaction(remote ? stores : [...new Set([...stores, 'outbox'])], 'readwrite');
   const out = fn(tx);
   await done(tx);
-  notify();
+  notify(remote);
   return out;
+}
+
+// ---- صندوق الإرسال: مفاتيح السجلات التي تغيّرت وتنتظر الرفع (يُقرأ السجل نفسه وقت الرفع) ----
+const queue = (tx, col, id) => tx.objectStore('outbox').put({ key: `${col}/${id}`, col, id, v: uuid() });
+
+/** أول n عنصر في الصندوق مع السجل الحالي لكل منها (rec = null يعني أنه حُذف). */
+export async function outboxTake(n) {
+  const db = await open();
+  const items = (await result(db.transaction('outbox').objectStore('outbox').getAll())).slice(0, n);
+  const tx = db.transaction(['clients', 'entries', 'deleted']);
+  const recs = await Promise.all(items.map((it) => result(tx.objectStore(it.col).get(it.id))));
+  items.forEach((it, i) => { it.rec = recs[i] ?? null; });
+  return items;
+}
+/** إزالة ما رُفع، إلا إن تغيّر السجل مرة أخرى أثناء الرفع. */
+export async function outboxDone(items) {
+  const db = await open();
+  const tx = db.transaction('outbox', 'readwrite');
+  const s = tx.objectStore('outbox');
+  for (const it of items) s.get(it.key).onsuccess = (e) => { if (e.target.result?.v === it.v) s.delete(it.key); };
+  await done(tx);
+}
+export async function outboxCount() {
+  const db = await open();
+  return result(db.transaction('outbox').objectStore('outbox').count());
+}
+
+/**
+ * دمج تعديلات وصلت من السحابة. السجل الذي له تعديل محلي لم يُرفع بعد يبقى كما هو.
+ * removed = سجل حُذف في السحابة. لا تُرسل هذه الكتابة إلى السحابة مرة أخرى.
+ */
+export async function applyRemote(col, docs) {
+  const db = await open();
+  const pend = new Set(await result(db.transaction('outbox').objectStore('outbox').getAllKeys()));
+  const current = new Map((await result(db.transaction(col).objectStore(col).getAll())).map((r) => [r.id, r]));
+  const stable = (o) => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v));
+  const same = (a, b) => stable(a) === stable(b);
+  const changes = [];
+  for (const d of docs) {
+    if (pend.has(`${col}/${d.id}`)) continue;
+    const { syncAt, removed, ...rec } = d;
+    const had = current.get(d.id);
+    if (removed) { if (had || col === 'clients') changes.push({ id: d.id, del: true }); }
+    else if (!had || !same(had, rec)) changes.push({ id: d.id, rec });
+  }
+  if (!changes.length) return false;
+  const stores = col === 'clients' ? ['clients', 'entries'] : [col];
+  await write(stores, (tx) => {
+    const s = tx.objectStore(col);
+    for (const c of changes) {
+      if (!c.del) { s.put(c.rec); continue; }
+      s.delete(c.id);
+      if (col === 'clients') {
+        tx.objectStore('entries').index('clientId').openCursor(IDBKeyRange.only(c.id)).onsuccess = (e) => {
+          const cur = e.target.result; if (cur) { cur.delete(); cur.continue(); }
+        };
+      }
+    }
+  }, true);
+  return true;
 }
 
 // ---- القراءة ----
@@ -101,20 +166,23 @@ export const changeReady = (c, type) => c?.lockReq?.type === type && changeLeft(
 
 /** تقديم طلب تعديل أو حذف (طلب واحد فقط في كل مرة). */
 export function requestChange(id, type) {
+  mustManage();
   return write(['clients'], (tx) => {
     const s = tx.objectStore('clients');
-    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c && !c.lockReq) s.put({ ...c, lockReq: { type, at: Date.now() } }); };
+    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c && !c.lockReq) { s.put({ ...c, lockReq: { type, at: Date.now() } }); queue(tx, 'clients', id); } };
   });
 }
 export function cancelChange(id) {
+  mustManage();
   return write(['clients'], (tx) => {
     const s = tx.objectStore('clients');
-    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c) { const { lockReq, ...rest } = c; s.put(rest); } };
+    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c) { const { lockReq, ...rest } = c; s.put(rest); queue(tx, 'clients', id); } };
   });
 }
 
 /** إنشاء عميل جديد، أو تعديله إذا كان طلب التعديل جاهزاً (بعد 48 ساعة). */
 export async function saveClient({ id, name, notes = '' }) {
+  mustManage();
   const phone = '';
   name = name.replace(/\s+/g, ' ').trim();
   if (id && !changeReady(await getClient(id), 'edit')) throw new Error('تعديل بيانات العميل يحتاج طلباً ينتظر 48 ساعة.');
@@ -130,25 +198,32 @@ export async function saveClient({ id, name, notes = '' }) {
         if (!c) return;
         const { lockReq, ...rest } = c;   // الطلب يُستهلك بعد التعديل
         store.put({ ...rest, name, phone, notes: notes.trim(), updatedAt: now });
+        queue(tx, 'clients', id);
       };
     } else {
       store.add({ id: cid, name, phone, notes: notes.trim(), createdAt: now, updatedAt: now });
+      queue(tx, 'clients', cid);
     }
     return cid;
   });
 }
 /** سجل الحذف: نسخة من القيد كما كان، مع اسم العميل ووقت الحذف. لا يُمسح أبداً. */
-const logDeleted = (tx, entry, clientName, now, reason) =>
+const logDeleted = (tx, entry, clientName, now, reason) => {
   tx.objectStore('deleted').put({ ...entry, clientName: clientName || '', deletedAt: now, reason });
+  queue(tx, 'deleted', entry.id);
+  queue(tx, 'entries', entry.id);   // يُرفع كقيد محذوف
+};
 
 /** حذف العميل وكل قيوده (يتطلب طلب حذف جاهزاً)، مع تسجيل كل قيد محذوف. */
 export async function deleteClient(id) {
+  mustManage();
   if (!changeReady(await getClient(id), 'delete')) throw new Error('حذف العميل يحتاج طلباً ينتظر 48 ساعة.');
   return write(['clients', 'entries', 'deleted'], (tx) => {
     const now = Date.now();
     tx.objectStore('clients').get(id).onsuccess = (ev) => {
       const name = ev.target.result?.name;
       tx.objectStore('clients').delete(id);
+      queue(tx, 'clients', id);
       tx.objectStore('entries').index('clientId').openCursor(IDBKeyRange.only(id)).onsuccess = (e) => {
         const cur = e.target.result;
         if (!cur) return;
@@ -164,19 +239,33 @@ export async function deleteClient(id) {
 export const DAILY_LIMIT = 5;
 
 /** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
-export async function addEntry({ clientId, date, qty, amount, note = '' }) {
+/** التواريخ المسموحة للقيد الجديد: أمس، اليوم، غداً. */
+export function entryDateRange(base = new Date()) {
+  const d = (n) => ymd(new Date(base.getFullYear(), base.getMonth(), base.getDate() + n));
+  return { min: d(-1), now: d(0), max: d(1) };
+}
+
+export async function addEntry({ clientId, date, qty, amount, note = '', by = '' }) {
+  if (!can.addEntry) throw new Error(NO_PERMISSION);
+  const { min, max } = entryDateRange();
+  if (!date || date < min || date > max) throw new Error('تاريخ القيد يكون اليوم، أو أمس أو غداً فقط.');
+  if (!(Number(qty) > 0)) throw new Error('الكمية يجب أن تكون أكبر من صفر.');
+  if (!(Number(amount) >= 0)) throw new Error('المبلغ يجب أن يكون صفراً أو أكثر.');
   const sameDay = (await entriesFor(clientId)).filter((e) => e.date === date).length;
   if (sameDay >= DAILY_LIMIT) throw new Error(`لا يمكن إضافة أكثر من ${DAILY_LIMIT} قيود للعميل في اليوم.`);
   return write(['entries', 'clients'], (tx) => {
     const now = Date.now();
-    tx.objectStore('entries').add({ id: uuid(), clientId, date, qty: Math.round(qty * 100) / 100,
-      amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now });
+    const id = uuid();
+    tx.objectStore('entries').add({ id, clientId, date, qty: Math.round(qty * 100) / 100,
+      amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
+    queue(tx, 'entries', id);
     touchClient(tx, clientId, now);
   });
 }
 
 /** حذف نهائي: لا يمكن استعادة القيد، ويبقى أثره في سجل الحذف. */
 export function deleteEntry(entry) {
+  mustManage();
   return write(['entries', 'clients', 'deleted'], (tx) => {
     const now = Date.now();
     tx.objectStore('clients').get(entry.clientId).onsuccess = (ev) => {
@@ -257,13 +346,19 @@ export function validateSnapshot(s) {
  * سجل الحذف يُدمج ولا يُستبدل، والقيد المحذوف لا يعود حتى لو كان في نسخة أقدم.
  */
 export async function restoreSnapshot(snapshot) {
+  mustManage();
   validateSnapshot(snapshot);
   const deletedIds = new Set((await allDeleted()).map((d) => d.id));
+  const [oldClients, oldEntries] = await Promise.all([allClients(), allEntries()]);
   return write(['clients', 'entries', 'deleted'], (tx) => {
     const cs = tx.objectStore('clients'), es = tx.objectStore('entries'), ds = tx.objectStore('deleted');
+    // المزامنة: كل ما كان قبل الاستعادة وكل ما بعدها يُرفع (الغائب يُرفع كمحذوف).
+    for (const c of oldClients) queue(tx, 'clients', c.id);
+    for (const e of oldEntries) queue(tx, 'entries', e.id);
     for (const d of snapshot.deletedEntries ?? []) {
       const id = String(d.id).toLowerCase();
       deletedIds.add(id);
+      queue(tx, 'deleted', id);
       ds.put({ id, clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
         qty: Number(d.quantity) || 0, amount: toMinor(Number(d.amountReceived) || 0), note: d.note ?? '',
         createdAt: Date.parse(d.createdAt) || 0, updatedAt: Date.parse(d.createdAt) || 0,
@@ -273,10 +368,12 @@ export async function restoreSnapshot(snapshot) {
     for (const c of snapshot.clients) {
       const cid = String(c.id).toLowerCase();
       const req = c.changeRequest && Date.parse(c.changeRequest.requestedAt) ? { lockReq: { type: c.changeRequest.type === 'delete' ? 'delete' : 'edit', at: Date.parse(c.changeRequest.requestedAt) } } : {};
+      queue(tx, 'clients', cid);
       cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '', ...req,
         createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() });
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;
+        queue(tx, 'entries', String(e.id).toLowerCase());
         es.put({ id: String(e.id).toLowerCase(), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });

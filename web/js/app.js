@@ -5,8 +5,9 @@ import * as rep from './reports.js';
 import { auth } from './drive.js';
 import * as acct from './account.js';
 import * as pin from './pin.js';
+import * as cloud from './cloud.js';
 import { icon } from './icons.js';
-import { esc, money, num, pct, parseNumber, settings, CURRENCIES, today, fmtDate, fmtDateTime, relTime } from './util.js';
+import { esc, money, num, pct, parseNumber, settings, today, fmtDate, fmtDateTime, relTime } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
@@ -23,6 +24,8 @@ function route() {
   return { name: name || 'home', id: decodeURIComponent(id) };
 }
 const go = (hash) => { location.hash = hash; };
+const can = acct.can;
+const shared = () => acct.ledger();   // دفتر شاركه معي غيري (null = دفتري)
 
 async function load() {
   const [clients, entries, deleted] = await Promise.all([db.allClients(), db.allEntries(), db.allDeleted()]);
@@ -32,15 +35,20 @@ async function load() {
 async function render() {
   await load();
   const r = route();
+  // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
+  if ((['clients', 'c'].includes(r.name) && !can.clients) || (r.name === 'reports' && !can.reports)
+    || (['restore', 'users'].includes(r.name) && !can.manage)) { go('#/'); return; }
+  document.body.dataset.role = acct.role();
   const key = r.name + '/' + r.id;
-  const views = { home: vHome, clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore };
+  const views = { home: vHome, clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers };
   view.innerHTML = (views[r.name] || vHome)(r.id);
   document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
-  const tab = { c: 'clients', restore: 'settings' }[r.name] || r.name;
+  const tab = { c: 'clients', restore: 'settings', users: 'settings' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'clients') renderClientList();
   if (r.name === 'restore') loadCloudList();
+  if (r.name === 'users') loadUsers();
   updateSyncBadges();
 }
 
@@ -54,15 +62,23 @@ const navBar = ({ back, title, actions = '' }) => `
 
 const syncBadge = () => `<button class="sync-badge" data-act="syncTap" aria-label="حالة النسخ الاحتياطي"></button>`;
 
+/** الشارة: في الدفتر المشترك تعرض حالة المزامنة، وفي دفتري حالة النسخ الاحتياطي (أو المزامنة إن تعثّرت). */
+function badgeState() {
+  const cloudBad = ['needsAuth', 'denied', 'error', 'offline', 'syncing'].includes(cloud.state.status);
+  if (shared() || (cloud.configured() && cloudBad && cloud.state.status !== 'syncing')) return [cloud.STATUS[cloud.state.status] || cloud.STATUS.idle, cloud.state.status === 'syncing'];
+  return [sync.STATUS[sync.state.status] || sync.STATUS.idle, ['saving', 'uploading'].includes(sync.state.status)];
+}
 function updateSyncBadges() {
-  const [label, ic, tone, short] = sync.STATUS[sync.state.status] || sync.STATUS.idle;
+  const [[label, ic, tone, short], busy] = badgeState();
   document.querySelectorAll('.sync-badge').forEach((b) => {
-    b.className = `sync-badge tone-${tone}` + (['saving', 'uploading'].includes(sync.state.status) ? ' pulse' : '');
+    b.className = `sync-badge tone-${tone}` + (busy ? ' pulse' : '');
     b.setAttribute('aria-label', label);
     b.innerHTML = `${icon(ic, 20)}${short ? `<span>${esc(short)}</span>` : ''}`;
   });
   const box = $('#syncBox');
   if (box) box.innerHTML = syncBoxHtml();
+  const cb = $('#cloudBox');
+  if (cb) cb.innerHTML = cloudBoxHtml();
 }
 
 const card = (title, amount, qty) => `
@@ -74,13 +90,15 @@ const empty = (ic, title, body, action = '') => `
 // ---------------------------------------------------------------- العملاء
 function vClients() {
   if (!data.clients.length) {
-    return navBar({ title: 'العملاء' }) + empty('users', 'ابدأ بإضافة أول عميل', 'سجّل يوميات وحسابات كل عميل في مكان واحد، حتى دون إنترنت.',
-      `<button class="btn primary" data-act="newClient">${icon('plus', 18)} إضافة عميل</button>`);
+    return navBar({ title: 'العملاء' }) + (can.manage
+      ? empty('users', 'ابدأ بإضافة أول عميل', 'سجّل يوميات وحسابات كل عميل في مكان واحد، حتى دون إنترنت.',
+        `<button class="btn primary" data-act="newClient">${icon('plus', 18)} إضافة عميل</button>`)
+      : empty('users', 'لا يوجد عملاء بعد', 'يظهر هنا العملاء الذين يضيفهم صاحب الدفتر.'));
   }
   return navBar({
     title: 'العملاء',
     actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[ui.sort]}</span></button>
-              <button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>`,
+              ${can.manage ? `<button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>` : ''}`,
   }) + `
   <div class="page">
     <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>
@@ -148,27 +166,28 @@ function vHome() {
       <p class="home-sub">يوميات وحسابات عملائك في مكان واحد</p>
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>
+    ${ledgerBanner()}
 
-    <section class="home-today">
+    ${can.reports ? `<section class="home-today">
       <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs">${num(day.count)} قيد · ${num(active)} عميل</span></div>
       <div class="home-stats">
         <div><span class="muted xs">مبالغ اليوم</span><b class="mono">${money(day.amount)}</b></div>
         <div><span class="muted xs">كمية اليوم</span><b class="mono">${num(day.qty)}</b></div>
         <div><span class="muted xs">هذا الشهر</span><b class="mono">${money(month.amount)}</b></div>
       </div>
-    </section>
+    </section>` : ''}
 
     <nav class="home-tiles" aria-label="الأقسام">
-      <a class="home-tile" href="#/clients">
+      ${can.clients ? `<a class="home-tile" href="#/clients">
         <span class="home-tile-ic blue">${icon('users', 30)}</span>
-        <span class="grow"><b>العملاء</b><span class="muted sm">${data.clients.length ? `${num(data.clients.length)} عميل · سجّل القيود اليومية` : 'ابدأ بإضافة أول عميل'}</span></span>
+        <span class="grow"><b>العملاء</b><span class="muted sm">${data.clients.length ? `${num(data.clients.length)} عميل · ${can.addEntry ? 'سجّل القيود اليومية' : 'عرض القيود'}` : can.manage ? 'ابدأ بإضافة أول عميل' : 'لا يوجد عملاء بعد'}</span></span>
         ${icon('forward', 18, 'chev')}
-      </a>
-      <a class="home-tile" href="#/reports">
+      </a>` : ''}
+      ${can.reports ? `<a class="home-tile" href="#/reports">
         <span class="home-tile-ic green">${icon('chart', 30)}</span>
         <span class="grow"><b>التقارير</b><span class="muted sm">يومية · أسبوعية · شهرية</span></span>
         ${icon('forward', 18, 'chev')}
-      </a>
+      </a>` : ''}
     </nav>
   </div>`;
 }
@@ -197,16 +216,16 @@ function vClient(id) {
 
   return navBar({
     back: ['#/clients', 'العملاء'], title: c.name,
-    actions: `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>`,
+    actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
   }) + `
-  <div class="page with-bottom">
-    ${requestBanner(c)}
+  <div class="page ${can.addEntry ? 'with-bottom' : ''}">
+    ${can.manage ? requestBanner(c) : ''}
     <div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>
-    <a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>
+    ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>` : ''}
     ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
-    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', 'سجّل قيداً جديداً من الزر بالأسفل.')}
+    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', can.addEntry ? 'سجّل قيداً جديداً من الزر بالأسفل.' : '')}
   </div>
-  <div class="bottom-bar"><button class="btn primary wide" data-act="newEntry" data-id="${c.id}">${icon('plus-circle', 20)} قيد جديد</button></div>`;
+  ${can.addEntry ? `<div class="bottom-bar"><button class="btn primary wide" data-act="newEntry" data-id="${c.id}">${icon('plus-circle', 20)} قيد جديد</button></div>` : ''}`;
 }
 
 const seg = (key, opts) => `<div class="seg" role="tablist">${opts.map(([v, l]) =>
@@ -450,6 +469,11 @@ function vSettings() {
       <button class="row danger" data-act="logout">${icon('logout', 18)}<span class="grow">تسجيل الخروج</span></button>
     </div>
     <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك. بعد تسجيل الخروج تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك.</p>
+    ${ledgersSection()}
+    ${can.manage && cloud.configured() ? `
+    <div class="sec-head"><span>المستخدمون والصلاحيات</span></div>
+    <div class="group"><a class="row link" href="#/users">${icon('users', 18)}<span class="grow">إضافة مستخدم وإدارة الصلاحيات<span class="muted xs">شارك دفترك مع أشخاص آخرين ببريدهم في Google</span></span>${icon('forward', 16, 'chev')}</a></div>` : ''}
+    ${cloud.configured() ? `<div class="sec-head"><span>المزامنة</span></div><div class="group" id="cloudBox">${cloudBoxHtml()}</div>` : ''}
 
     <div class="sec-head"><span>قفل التطبيق</span></div>
     <div class="group">${pin.enabled() ? `
@@ -460,19 +484,18 @@ function vSettings() {
     </div>
     <p class="foot">يُطلب الرمز (${num(pin.LENGTH)} أرقام) عند كل فتح للتطبيق، وبعد ساعة من عدم الاستخدام. إذا نسيته، تتحقق بحساب Google نفسه ثم تنشئ رمزاً جديداً.</p>
 
-    <div class="sec-head"><span>حالة النسخ الاحتياطي</span></div>
+    ${can.manage ? `<div class="sec-head"><span>حالة النسخ الاحتياطي</span></div>
     <div class="group" id="syncBox">${syncBoxHtml()}</div>
 
     <div class="sec-head"><span>الاستعادة والملفات</span></div>
     <div class="group">
       <a class="row link" href="#/restore">${icon('history', 18)}<span class="grow">استعادة من نسخة احتياطية</span>${icon('forward', 16, 'chev')}</a>
       <button class="row link" data-act="exportJson">${icon('download', 18)}<span class="grow">حفظ نسخة كملف على الجهاز</span></button>
-    </div>
+    </div>` : ''}
 
     <div class="sec-head"><span>التفضيلات</span></div>
     <div class="group">
-      <label class="field"><span>العملة</span><select data-act="setCurrency">${CURRENCIES.map((c) =>
-        `<option value="${c}" ${c === settings.currency ? 'selected' : ''}>${curName(c)} (${c})</option>`).join('')}</select></label>
+      <div class="row"><span class="grow">العملة</span><span class="muted">ريال سعودي (ر.س.)</span></div>
       <label class="field"><span>شكل الأرقام</span><select data-act="setDigits">
         <option value="latn" ${settings.digits === 'latn' ? 'selected' : ''}>123</option>
         <option value="arab" ${settings.digits === 'arab' ? 'selected' : ''}>١٢٣</option></select></label>
@@ -489,8 +512,133 @@ function vSettings() {
   </div>`;
 }
 
-function curName(code) {
-  try { return new Intl.DisplayNames(['ar'], { type: 'currency' }).of(code); } catch { return code; }
+// ---------------------------------------------------------------- الدفاتر المشتركة والمستخدمون
+const roleName = (r) => acct.ROLES[r] || r;
+
+/** شريط في الرئيسية: أنت داخل دفتر غيرك، أو دفاتر شاركها معك آخرون. */
+function ledgerBanner() {
+  const l = shared();
+  if (l) {
+    return `<div class="ledger-banner">${icon('users', 20)}<span class="grow"><span>دفتر <b>${esc(l.ownerName || l.ownerEmail)}</b></span>
+      <span class="muted xs">صلاحيتك: ${esc(roleName(l.role))}</span></span>
+      <button class="btn sm" data-act="switchLedger" data-id="">دفتري</button></div>`;
+  }
+  const list = cloud.sharedCached();
+  if (!list.length) return '';
+  return list.map((x) => `<button class="ledger-banner link" data-act="switchLedger" data-id="${esc(x.id)}">${icon('users', 20)}
+    <span class="grow"><span>شاركك <b>${esc(x.ownerName || x.ownerEmail)}</b> دفتره</span><span class="muted xs">صلاحيتك: ${esc(roleName(x.role))} · اضغط للفتح</span></span>
+    ${icon('forward', 16, 'chev')}</button>`).join('');
+}
+
+function ledgersSection() {
+  const list = cloud.sharedCached(), cur = shared();
+  if (!list.length && !cur) return '';
+  const row = (id, title, sub, on) => `<button class="row" data-act="switchLedger" data-id="${esc(id)}">${icon(id ? 'users' : 'user', 18)}
+    <span class="grow">${title}<span class="muted xs">${sub}</span></span>${on ? '<span class="tone-success">✓</span>' : ''}</button>`;
+  const items = [row('', 'دفتري', 'أنا المالك', !cur),
+    ...list.map((x) => row(x.id, `دفتر ${esc(x.ownerName || x.ownerEmail)}`, `${esc(roleName(x.role))} · <span dir="ltr">${esc(x.ownerEmail)}</span>`, cur?.id === x.id))];
+  if (cur && !list.some((x) => x.id === cur.id)) items.push(row(cur.id, `دفتر ${esc(cur.ownerName || cur.ownerEmail)}`, esc(roleName(cur.role)), true));
+  return `<div class="sec-head"><span>الدفاتر</span></div><div class="group">${items.join('')}</div>
+    <p class="foot">الدفاتر التي شاركها معك آخرون تظهر هنا. اضغط على دفتر لفتحه.</p>`;
+}
+
+function cloudBoxHtml() {
+  const [label, ic, tone] = cloud.STATUS[cloud.state.status] || cloud.STATUS.idle;
+  return `
+    <div class="row"><span class="tone-${tone}">${icon(ic, 20)}</span><span class="grow">${esc(label)}${cloud.state.message && cloud.state.status !== 'ok' ? `<span class="muted xs">${esc(cloud.state.message)}</span>` : ''}</span></div>
+    <div class="row"><span class="grow">آخر مزامنة</span><span class="muted">${relTime(cloud.lastSync())}</span></div>
+    <button class="row link" data-act="cloudSync">${icon('refresh', 18)}<span class="grow">مزامنة الآن</span></button>`;
+}
+
+function vUsers() {
+  return navBar({ back: ['#/settings', 'الإعدادات'], title: 'المستخدمون',
+    actions: `<button class="nav-btn" data-act="addUser" aria-label="إضافة مستخدم">${icon('plus', 26)}</button>` }) + `
+  <div class="page">
+    <div class="group"><div class="row">${icon('user', 18)}<span class="grow">${esc(acct.current()?.name || 'أنت')}<span class="muted xs" dir="ltr">${esc(acct.current()?.email)}</span></span><span class="muted xs">${roleName('owner')}</span></div></div>
+    <div class="sec-head"><span>المستخدمون المضافون</span></div>
+    <div class="group" id="userList"><div class="row muted">جارٍ التحميل…</div></div>
+    <button class="btn primary wide" data-act="addUser" style="margin-top:12px">${icon('plus', 18)} إضافة مستخدم</button>
+    <div class="sec-head"><span>الصلاحيات</span></div>
+    <div class="group">${Object.entries(acct.ROLE_HINTS).map(([r, h]) => `<div class="row"><span class="grow"><b>${esc(roleName(r))}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
+    <p class="foot">يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. الحذف وإضافة العملاء وتعديلهم والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
+  </div>`;
+}
+
+let usersCache = {};
+async function loadUsers() {
+  const box = $('#userList');
+  if (!box) return;
+  if (!navigator.onLine) { box.innerHTML = '<div class="row muted">عرض المستخدمين يحتاج اتصالاً بالإنترنت.</div>'; return; }
+  try {
+    usersCache = await cloud.members();
+    const list = Object.entries(usersCache).sort(([a], [b]) => a.localeCompare(b));
+    if (!$('#userList')) return;
+    $('#userList').innerHTML = list.length ? list.map(([email, r]) => `<button class="row" data-act="editUser" data-id="${esc(email)}">
+        <span class="avatar">${esc(email[0].toUpperCase())}</span><span class="grow"><span class="title" dir="ltr">${esc(email)}</span><span class="muted xs">${esc(roleName(r))}</span></span>${icon('forward', 16, 'chev')}</button>`).join('')
+      : '<div class="row muted">لم تُضف أي مستخدم بعد.</div>';
+  } catch (e) {
+    if ($('#userList')) $('#userList').innerHTML = `<div class="row tone-danger">${esc(cloudErrorText(e))}</div>`;
+  }
+}
+const cloudErrorText = (e) => (e.code === 'auth' ? 'انتهت جلسة Google — سجّل الخروج ثم الدخول مرة أخرى.' : e.message);
+
+const roleOptions = (sel) => ['entry', 'viewer', 'reports'].map((r) => `
+  <label class="row radio"><input type="radio" name="role" value="${r}" ${r === sel ? 'checked' : ''}>
+    <span class="grow"><b>${esc(roleName(r))}</b><span class="muted xs">${esc(acct.ROLE_HINTS[r])}</span></span></label>`).join('');
+
+/** إضافة مستخدم (email فارغ) أو تعديل صلاحيته/إزالته. */
+function userForm(email = '') {
+  const editing = !!email;
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>${editing ? 'صلاحية المستخدم' : 'إضافة مستخدم'}</b></div>
+    <div class="group">${editing
+      ? `<div class="row"><span class="grow">البريد</span><span class="muted" dir="ltr">${esc(email)}</span></div>`
+      : `<label class="field"><span>بريد Google</span><input name="email" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" autocapitalize="off"></label>`}</div>
+    <div class="sec-head"><span>الصلاحية</span></div>
+    <div class="group">${roleOptions(usersCache[email] || 'entry')}</div>
+    <p class="err" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn primary" data-save>${editing ? 'حفظ' : 'إضافة'}</button>
+      <button type="button" class="btn" data-close>إلغاء</button>
+    </div>
+    ${editing ? `<div class="group" style="margin-top:12px"><button type="button" class="row danger" data-remove>${icon('trash', 18)}<span class="grow">إزالة المستخدم</span></button></div>` : ''}
+  </form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w), save = $('[data-save]', w);
+    $('[data-close]', w).onclick = close;
+    const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; };
+    const run = async (mail, role, msg) => {
+      save.disabled = true;
+      try { await cloud.setMember(mail, role); close(); toast(msg, 'ok'); loadUsers(); }
+      catch (e) { fail(cloudErrorText(e)); }
+    };
+    f.oninput = () => { err.hidden = true; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const mail = editing ? email : f.email.value.trim().toLowerCase();
+      const role = f.role.value;
+      if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
+      if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
+      if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحية: ${roleName(role)}\n${acct.ROLE_HINTS[role]}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
+      run(mail, role, editing ? 'حُدّثت الصلاحية' : 'أُضيف المستخدم ✓');
+    };
+    const rm = $('[data-remove]', w);
+    if (rm) rm.onclick = async () => {
+      if (!(await confirmBox('إزالة المستخدم؟', `${email}\nلن يرى دفترك بعد الآن.`, 'إزالة', true))) return;
+      run(email, null, 'أُزيل المستخدم');
+    };
+    if (!editing) setTimeout(() => f.email.focus(), 300);
+  });
+}
+
+/** فتح دفتر آخر (id فارغ = دفتري). */
+async function switchLedger(id) {
+  const cur = shared();
+  if ((cur?.id || '') === id) { go('#/'); return; }
+  const target = id ? cloud.sharedCached().find((x) => x.id === id) || (cur?.id === id ? cur : null) : null;
+  if (id && !target) return;
+  acct.setLedger(target);
+  location.hash = '#/';
+  location.reload();
 }
 
 // ---------------------------------------------------------------- الاستعادة
@@ -611,10 +759,12 @@ function clientForm(client) {
  * تقويم خاص (بدل منتقي iOS الذي لا يُعطّل الأيام الفائتة):
  * الأيام قبل min رمادية ولا يمكن الضغط عليها. يكتب القيمة في الحقل المخفي input.
  */
-function mountCalendar(box, input, min) {
+function mountCalendar(box, input, min, max = '9999-12-31') {
   const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
   let view = parse(input.value); view.setDate(1);
   const minMonth = parse(min); minMonth.setDate(1);
+  const maxMonth = parse(max.slice(0, 4) === '9999' ? '9999-12-01' : max); maxMonth.setDate(1);
+  const now = today();
   const loc = `ar-u-ca-gregory-nu-${settings.digits}`;
   const days = [...Array(7)].map((_, i) => new Date(2024, 0, 7 + ((settings.weekStart + i) % 7)).toLocaleDateString(loc, { weekday: 'narrow' }));
   const draw = () => {
@@ -624,53 +774,63 @@ function mountCalendar(box, input, min) {
     const cells = [...Array(lead)].map(() => '<span></span>');
     for (let d = 1; d <= count; d++) {
       const v = ymdOf(new Date(y, m, d));
-      const past = v < min;
-      cells.push(`<button type="button" class="cal-day${v === input.value ? ' on' : ''}${v === min ? ' today' : ''}" data-day="${v}" ${past ? 'disabled aria-disabled="true"' : ''}>${num(d)}</button>`);
+      const off = v < min || v > max;
+      cells.push(`<button type="button" class="cal-day${v === input.value ? ' on' : ''}${v === now ? ' today' : ''}" data-day="${v}" ${off ? 'disabled aria-disabled="true"' : ''}>${num(d)}</button>`);
     }
     box.innerHTML = `<div class="cal-head">
         <button type="button" class="nav-btn" data-m="-1" ${view <= minMonth ? 'disabled' : ''} aria-label="الشهر السابق">›</button>
         <b>${view.toLocaleDateString(loc, { month: 'long', year: 'numeric' })}</b>
-        <button type="button" class="nav-btn" data-m="1" aria-label="الشهر التالي">‹</button></div>
+        <button type="button" class="nav-btn" data-m="1" ${view >= maxMonth ? 'disabled' : ''} aria-label="الشهر التالي">‹</button></div>
       <div class="cal-grid">${days.map((d) => `<span class="cal-wd">${d}</span>`).join('')}${cells.join('')}</div>`;
   };
   box.onclick = (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.m) { view = new Date(view.getFullYear(), view.getMonth() + Number(b.dataset.m), 1); draw(); return; }
-    if (b.dataset.day && b.dataset.day >= min) { input.value = b.dataset.day; input.dispatchEvent(new Event('change', { bubbles: true })); draw(); }
+    if (b.dataset.day && b.dataset.day >= min && b.dataset.day <= max) { input.value = b.dataset.day; input.dispatchEvent(new Event('change', { bubbles: true })); draw(); }
   };
   draw();
 }
 
-/** قيد جديد فقط: القيد بعد حفظه لا يُعدَّل، والتاريخ لا يكون قبل اليوم. */
+/**
+ * قيد جديد فقط: القيد بعد حفظه لا يُعدَّل.
+ * التاريخ: اليوم، أو أمس أو غداً فقط (مع تنبيه). الكمية أكبر من صفر، والمبلغ صفر أو أكثر بالريال.
+ */
 function entryForm(client) {
-  const min = today();
+  const { min, max, now } = db.entryDateRange();
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav center-title"><b>قيد جديد — ${esc(client.name)}</b></div>
     <div class="group">
-      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(min)}</b></button>
+      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(now)}</b></button>
       <div class="cal" data-cal hidden></div>
-      <input name="date" type="hidden" value="${min}">
+      <input name="date" type="hidden" value="${now}">
     </div>
+    <div class="day-note" data-date-note hidden></div>
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
-      <label class="field"><span>الكمية</span><input name="qty" inputmode="decimal" placeholder="0" autocomplete="off"></label>
-      <label class="field"><span>المبلغ المستلم (${esc(settings.currency)})</span><input name="amount" inputmode="decimal" placeholder="0" autocomplete="off"></label>
+      <label class="field"><span>الكمية <b class="tone-danger">*</b></span><input name="qty" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>
+      <label class="field"><span>المبلغ المستلم (ريال)</span><input name="amount" inputmode="decimal" placeholder="0" autocomplete="off"></label>
     </div>
     <div class="sec-head"><span>ملاحظات</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط. الحد ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.</p>
+    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط. التاريخ: أمس أو اليوم أو غداً. الحد ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.</p>
     <p class="err" hidden></p>
     <div class="form-actions">
       <button type="submit" class="btn primary" data-save>حفظ القيد</button>
       <button type="button" class="btn" data-close>إلغاء</button>
     </div></form>`, (w, close) => {
-    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), save = $('[data-save]', w);
+    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), dateNote = $('[data-date-note]', w), save = $('[data-save]', w);
     $('[data-close]', w).onclick = close;
     const cal = $('[data-cal]', w);
-    mountCalendar(cal, f.date, min);
+    mountCalendar(cal, f.date, min, max);
     $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
+    // تنبيه التاريخ إذا لم يكن اليوم
+    const refreshDate = () => {
+      const v = f.date.value, other = v !== now;
+      dateNote.hidden = !other;
+      dateNote.innerHTML = !other ? '' : `${icon('alert', 18)}<span><b>تنبيه:</b> تاريخ القيد ${v < now ? '<b>أمس</b>' : '<b>غداً</b>'} (${esc(fmtDate(v))})، وليس اليوم. تأكد من التاريخ قبل الحفظ.</span>`;
+    };
     // تنبيه من القيد الثاني في نفس اليوم، ومنع بعد الحد اليومي.
     const sameDay = () => data.entries.filter((e) => e.clientId === client.id && e.date === f.date.value);
     const refreshDay = () => {
@@ -683,29 +843,29 @@ function entryForm(client) {
         : `${icon('alert', 18)}<span><b>تنبيه:</b> ${prev} لهذا العميل في نفس اليوم. هذا القيد رقم ${num(n + 1)} من ${num(db.DAILY_LIMIT)}.</span>`;
       save.disabled = full;
     };
-    refreshDay();
-    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDay(); });
+    refreshDate(); refreshDay();
+    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDate(); refreshDay(); });
     setTimeout(() => f.qty.focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
-      const qty = parseNumber(f.qty.value), amount = parseNumber(f.amount.value), note = f.note.value.trim();
-      const fail = (m) => { err.textContent = m; err.hidden = false; };
+      const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
+      const qty = f.qty.value.trim() ? parseNumber(f.qty.value) : null;
+      const amount = parseNumber(f.amount.value), note = f.note.value.trim();
       if (!f.date.value) return fail('اختر التاريخ');
-      if (f.date.value < today()) { f.date.value = today(); return fail('لا يمكن تسجيل قيد بتاريخ سابق.'); }
-      if (qty == null) return fail('الكمية غير صالحة');
-      if (amount == null) return fail('المبلغ غير صالح');
-      if (!qty && !amount && !note) return fail('أدخل كمية أو مبلغاً أو ملاحظة');
+      if (f.date.value < min || f.date.value > max) { f.date.value = now; refreshDate(); refreshDay(); return fail('تاريخ القيد يكون اليوم، أو أمس أو غداً فقط.'); }
+      if (!f.qty.value.trim()) return fail('أدخل الكمية (أكبر من صفر).', f.qty);
+      if (qty == null || !Number.isFinite(qty) || qty <= 0) return fail('الكمية يجب أن تكون أكبر من صفر.', f.qty);
+      if (amount == null || !Number.isFinite(amount) || amount < 0) return fail('المبلغ يجب أن يكون صفراً أو أكثر.', f.amount);
       if (sameDay().length >= db.DAILY_LIMIT) { refreshDay(); return fail(`لا يمكن إضافة أكثر من ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.`); }
       save.disabled = true;
-      try { await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note }); }
+      try { await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note, by: acct.current()?.email || '' }); }
       catch (ex) { save.disabled = false; return fail(ex.message); }
       close();
       toast('حُفظ القيد', 'ok');
     };
   });
 }
-
 /** عرض القيد (للقراءة فقط) مع خيار الحذف النهائي. */
 function entryView(client, entry) {
   sheet(`<div class="form">
@@ -717,12 +877,13 @@ function entryView(client, entry) {
       <div class="row"><span class="grow">المبلغ المستلم</span><b class="mono">${money(entry.amount)}</b></div>
       ${entry.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(entry.note)}</span></span></div>` : ''}
       <div class="row"><span class="grow">وقت التسجيل</span><span class="muted xs">${fmtDateTime(entry.createdAt)}</span></div>
+      ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
     <p class="foot">${icon('lock', 14)} القيد مقفل ولا يمكن تعديله.</p>
-    <div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف القيد نهائياً</span></button></div>
+    ${can.manage ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف القيد نهائياً</span></button></div>` : ''}
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
-    $('[data-del]', w).onclick = async () => {
+    if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
       const ok = await confirmBox('حذف القيد نهائياً؟',
         `⚠️ لا يمكن استعادة هذا القيد بعد حذفه.\n${fmtDate(entry.date)} · الكمية ${num(entry.qty)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
       if (!ok) return;
@@ -846,6 +1007,15 @@ async function doRestore(fn) {
 
 const actions = {
   newClient: () => clientForm(null),
+  addUser: () => userForm(''),
+  editUser: (el) => userForm(el.dataset.id),
+  switchLedger: (el) => switchLedger(el.dataset.id || ''),
+  cloudSync: async () => {
+    if (cloud.state.status === 'needsAuth' && navigator.onLine) { try { auth.signIn({ silent: true }); } catch { /* */ } return; }
+    await cloud.syncNow();
+    if (!shared()) cloud.sharedWithMe().then(render).catch(() => {});
+    toast(cloud.STATUS[cloud.state.status][0], cloud.state.status === 'ok' ? 'ok' : '');
+  },
   sortMenu: () => actionMenu(Object.entries(SORTS).map(([v, l]) => ({
     label: `${ui.sort === v ? '✓ ' : ''}${l}`, run: () => { ui.sort = v; render(); },
   }))),
@@ -888,6 +1058,7 @@ const actions = {
   pinChange: () => pinSheet('change'),
   pinDisable: () => pinSheet('disable'),
   syncTap: () => {
+    if (badgeState()[0] === (cloud.STATUS[cloud.state.status])) { actions.cloudSync(); return; }
     const s = sync.state.status;
     if (s === 'needsAuth') auth.signIn({ silent: true });
     else if (s === 'notLinked') go('#/settings');
@@ -905,6 +1076,7 @@ const actions = {
     const warn = sync.state.unsaved ? ' توجد تعديلات لم تُنسخ بعد إلى Drive، وتُنسخ عند دخولك القادم. للأمان اضغط «نسخ احتياطي الآن» قبل الخروج.' : '';
     if (!(await confirmBox('تسجيل الخروج؟', 'تبقى بياناتك محفوظة على هذا الجهاز، وتظهر عند الدخول مرة أخرى.' + warn, 'تسجيل الخروج', true))) return;
     auth.forgetToken();
+    cloud.forget();
     acct.signOut();
     location.hash = '#/';
     location.reload();
@@ -929,7 +1101,6 @@ const changeActions = {
     if (ui.from > ui.to) [ui.from, ui.to] = [ui.to, ui.from];
     render();
   },
-  setCurrency: (el) => { settings.currency = el.value; render(); },
   setDigits: (el) => { settings.digits = el.value; render(); },
   setWeek: (el) => { settings.weekStart = Number(el.value); render(); },
   importFile: async (el) => {
@@ -1000,6 +1171,10 @@ async function boot() {
     sessionStorage.removeItem('pin.reset');
     if (redirect.ok && acct.current()?.uid === resetUid) { pin.clearPin(); pinWasReset = true; }
   }
+  // ربط الدخول بـ Firebase (للمزامنة والمشاركة): جلسة طويلة تتجدد وحدها.
+  if (redirect?.ok && cloud.configured() && auth.token) {
+    try { await cloud.linkGoogle(auth.token); } catch (e) { console.warn(e); }
+  }
   if (redirect?.ok && redirect.newSession) { location.reload(); return; }   // بداية نظيفة لبيانات هذا الحساب
 
   // لا شيء يُفتح قبل تسجيل الدخول.
@@ -1010,14 +1185,24 @@ async function boot() {
   if (pinWasReset) toast('أُلغي رمز PIN — يمكنك إنشاء رمز جديد من الإعدادات', 'ok');
   if (redirect && !redirect.ok && redirect.error) toast(redirect.error, 'bad');
   if (redirect?.ok && redirect.noDrive) toast('لم تُمنح صلاحية Google Drive، فالنسخ الاحتياطي متوقف', 'bad');
-  if (redirect?.ok && redirect.firstLink) sync.accountDidChange();
-  sync.start();
-  sync.subscribe(updateSyncBadges);
+  // النسخ الاحتياطي على Drive لدفتري فقط؛ الدفتر المشترك نسخه عند مالكه.
+  if (!shared()) {
+    if (redirect?.ok && redirect.firstLink) sync.accountDidChange();
+    sync.start();
+    sync.subscribe(updateSyncBadges);
+  }
+  cloud.subscribe(updateSyncBadges);
+  cloud.start({
+    revoked: (msg) => { acct.setLedger(null); toast(msg, 'bad'); setTimeout(() => { location.hash = '#/'; location.reload(); }, 2500); },
+    roleChanged: () => render(),
+  });
+  if (cloud.configured() && navigator.onLine) cloud.sharedWithMe().then(() => { if (route().name === 'home' || route().name === 'settings') render(); }).catch(() => {});
   db.onChange(() => render());
   window.addEventListener('hashchange', render);
   window.addEventListener('online', updateSyncBadges);
   window.addEventListener('offline', updateSyncBadges);
   await render();
+  if (shared()) return;
   await sync.reconcile();
 
   // جلسة Google منتهية (تدوم ساعة) وهناك ما ينتظر الرفع: تجديد صامت مرة واحدة لكل فتح.

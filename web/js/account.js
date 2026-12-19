@@ -26,6 +26,37 @@ export function prefix() {
   return `u.${s.uid}.`;
 }
 export const key = (k) => prefix() + k;
-export const dbName = () => (prefix() ? `daily-ledger-${current().uid}` : 'daily-ledger');
+export const dbName = () => {
+  const l = ledger();
+  if (l) return `daily-ledger-${current().uid}-shared-${l.id}`;   // دفتر مشترك: قاعدة منفصلة على الجهاز
+  return prefix() ? `daily-ledger-${current().uid}` : 'daily-ledger';
+};
 /** بادئة ملفات Drive (احتياط إن تشارك حسابان نفس مساحة Drive). */
 export const filePrefix = () => (prefix() ? `u-${current().uid}-` : '');
+
+// ---- الدفاتر المشتركة والصلاحيات ----
+// الدفتر النشط: null = دفتري (أنا المالك)، أو {id, role, ownerName, ownerEmail} لدفتر شاركه معي غيري.
+export const ROLES = {
+  owner: 'المالك',
+  viewer: 'مُطّلع (قراءة فقط)',
+  entry: 'مُدخل قيود',
+  reports: 'التقارير فقط',
+};
+export const ROLE_HINTS = {
+  viewer: 'يرى العملاء والقيود والتقارير فقط، ولا يضيف ولا يحذف شيئاً.',
+  entry: 'يرى العملاء ويضيف قيوداً جديدة فقط. لا يحذف، ولا يضيف عملاء، ولا يرى التقارير.',
+  reports: 'يرى التقارير ويشاركها فقط، ولا يرى صفحة العملاء والقيود.',
+};
+export const ledger = () => read(key('ledger.active'), null);
+export function setLedger(l) {
+  if (l) localStorage.setItem(key('ledger.active'), JSON.stringify(l));
+  else localStorage.removeItem(key('ledger.active'));
+}
+export const role = () => ledger()?.role || 'owner';
+export const can = {
+  get clients() { return role() !== 'reports'; },
+  get reports() { return role() !== 'entry'; },
+  get addEntry() { return ['owner', 'entry'].includes(role()); },
+  /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين. */
+  get manage() { return role() === 'owner'; },
+};
