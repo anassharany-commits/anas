@@ -35,17 +35,15 @@ export const dbName = () => {
 export const filePrefix = () => (prefix() ? `u-${current().uid}-` : '');
 
 // ---- الدفاتر المشتركة والصلاحيات ----
-// الدفتر النشط: null = دفتري (أنا المالك)، أو {id, role, ownerName, ownerEmail} لدفتر شاركه معي غيري.
-export const ROLES = {
-  owner: 'المالك',
-  viewer: 'مُطّلع (قراءة فقط)',
-  entry: 'مُدخل قيود',
-  reports: 'التقارير فقط',
-};
-export const ROLE_HINTS = {
-  viewer: 'يرى العملاء والقيود والتقارير فقط، ولا يضيف ولا يحذف شيئاً.',
-  entry: 'يرى العملاء ويضيف قيوداً أو سندات استلام جديدة حسب ما تحدده له (النوع والتاريخ والعدد اليومي). لا يحذف، ولا يضيف عملاء، ولا يرى التقارير.',
-  reports: 'يرى التقارير ويشاركها فقط، ولا يرى صفحة العملاء والقيود.',
+// الدفتر النشط: null = دفتري (أنا المالك)، أو {id, role, perms, ownerName, ownerEmail} لدفتر شاركه معي غيري.
+// الصلاحيات مربعات يمكن الجمع بينها (perms)، و role مشتق منها لقواعد الخادم:
+//   entry = يستطيع الإضافة (قيد أو سند) · viewer = قراءة فقط · reports = قديم (تقارير فقط).
+export const ROLES = { owner: 'المالك' };
+export const CAPS = {
+  view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم.'],
+  qty: ['إضافة قيد (كمية)', 'يسجّل قيوداً جديدة بالكمية.'],
+  receipt: ['إضافة سند استلام (مبلغ)', 'يسجّل سندات استلام جديدة بالمبلغ.'],
+  reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
 export const ledger = () => read(key('ledger.active'), null);
 export function setLedger(l) {
@@ -53,25 +51,45 @@ export function setLedger(l) {
   else localStorage.removeItem(key('ledger.active'));
 }
 export const role = () => ledger()?.role || 'owner';
+const owner = () => role() === 'owner';
 export const can = {
-  get clients() { return role() !== 'reports'; },
-  get reports() { return role() !== 'entry'; },
-  get addEntry() { return ['owner', 'entry'].includes(role()); },
+  /** صفحة العملاء: للعرض أو لاختيار العميل عند الإضافة. */
+  get clients() { return owner() || perms().view || perms().kinds.length > 0; },
+  /** رؤية القيود والسندات والمجاميع داخل صفحة العميل. */
+  get viewEntries() { return owner() || perms().view; },
+  get reports() { return owner() || perms().reports; },
+  get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
   /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند استلام). */
   addKind(kind) { return this.addEntry && perms().kinds.includes(kind); },
-  /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين. */
-  get manage() { return role() === 'owner'; },
+  /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
+  get manage() { return owner(); },
 };
 
-// ---- صلاحيات الإدخال لمُدخل القيود (يحددها المالك لكل مستخدم) ----
+// ---- صلاحيات المستخدم المضاف (يحددها المالك لكل مستخدم) ----
 export const KINDS = { qty: 'قيد', receipt: 'سند استلام' };
-/** back/fwd: عدد الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح). */
-export const DEFAULT_PERMS = { kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
-const OWNER_PERMS = { kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };   // المدير: كل شيء مفتوح
-export function normPerms(p) {
+/**
+ * view/reports: عرض العملاء والقيود / التقارير. kinds: ما يضيفه (qty، receipt).
+ * back/fwd: الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح).
+ */
+export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
+const OWNER_PERMS = { view: true, reports: true, kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };   // المدير: كل شيء مفتوح
+/** يوحّد الصلاحيات، ويفهم المستخدمين المضافين قبل نظام المربعات (role فقط). */
+export function normPerms(p, r = 'entry') {
   const n = (v, d) => (Number.isInteger(v) && v >= -1 ? v : d);
-  const kinds = Array.isArray(p?.kinds) ? p.kinds.filter((k) => k in KINDS) : DEFAULT_PERMS.kinds;
-  return { kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd),
-    limit: n(p?.limit, DEFAULT_PERMS.limit) === 0 ? 1 : n(p?.limit, DEFAULT_PERMS.limit) };
+  const kinds = r !== 'entry' ? [] : Array.isArray(p?.kinds) ? p.kinds.filter((k) => k in KINDS) : DEFAULT_PERMS.kinds;
+  const limit = n(p?.limit, DEFAULT_PERMS.limit);
+  return {
+    view: typeof p?.view === 'boolean' ? p.view : r !== 'reports',
+    reports: typeof p?.reports === 'boolean' ? p.reports : r !== 'entry',
+    kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd), limit: limit === 0 ? 1 : limit,
+  };
 }
-export const perms = () => (role() === 'owner' ? OWNER_PERMS : normPerms(ledger()?.perms));
+/** role لقواعد الخادم: entry إن كان يضيف شيئاً، وإلا viewer. */
+export const roleFor = (p) => (p.kinds.length ? 'entry' : 'viewer');
+export const perms = () => (owner() ? OWNER_PERMS : normPerms(ledger()?.perms, role()));
+/** وصف الصلاحيات المختارة. */
+export function capsText(p) {
+  const on = [p.view && 'view', ...p.kinds, p.reports && 'reports'].filter(Boolean);
+  if (on.length === 4) return 'كل الصلاحيات';
+  return on.map((k) => CAPS[k][0]).join(' · ') || 'بلا صلاحيات';
+}

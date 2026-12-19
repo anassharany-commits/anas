@@ -165,18 +165,24 @@ export async function initialRestoreCandidate() {
   } catch { return null; }
 }
 
-export async function restoreFromCloud(file) {
-  return restoreJson(await drive.download(file.id));
+export async function restoreFromCloud(file, mode = 'replace') {
+  return restoreJson(await drive.download(file.id), mode);
 }
+export const cloudJson = (id) => drive.download(id);
 
-export async function restoreJson(json) {
-  const snap = db.validateSnapshot(JSON.parse(json));
+/** mode: replace = استبدال كل البيانات · merge = دمج وإضافة الجديد فقط (يعيد الأعداد). */
+export async function restoreJson(json, mode = 'replace') {
+  let parsed;
+  try { parsed = JSON.parse(json); } catch { throw new Error('ملف النسخة الاحتياطية تالف أو غير مقروء.'); }
+  const snap = db.validateSnapshot(parsed);
   const current = await db.makeSnapshot();
   if (current.clients.length) await db.saveLocalBackup(JSON.stringify(current), 'pre-restore');  // شبكة أمان
   restoring = true;
-  try { await db.restoreSnapshot(snap); } finally { restoring = false; }
+  let result;
+  try { result = mode === 'merge' ? await db.mergeSnapshot(snap) : await db.restoreSnapshot(snap); } finally { restoring = false; }
   generation++;
-  await backupNow();
+  backupNow();   // في الخلفية
+  return result;
 }
 
 // ---- المحفّزات ----

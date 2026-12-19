@@ -205,7 +205,7 @@ async function checkMembership() {
   const email = acct.current().email;
   const role = doc?.members?.[email];
   if (!role) throw new CloudError(403, 'أُلغيت صلاحيتك على هذا الدفتر.', 'revoked');
-  const perms = acct.normPerms(doc.perms?.[email]);
+  const perms = acct.normPerms(doc.perms?.[email], role);
   if (role !== l.role || doc.ownerName !== l.ownerName || JSON.stringify(perms) !== JSON.stringify(l.perms)) {
     acct.setLedger({ ...l, role, perms, ownerName: doc.ownerName || l.ownerName });
     onRoleChange?.();
@@ -255,7 +255,7 @@ export function start({ revoked, roleChanged } = {}) {
 export async function members() {
   await idToken();
   const d = docData(await call(`/ledgers/${uid()}`)) || {};
-  return Object.fromEntries(Object.entries(d.members || {}).map(([e, role]) => [e, { role, perms: acct.normPerms(d.perms?.[e]) }]));
+  return Object.fromEntries(Object.entries(d.members || {}).map(([e, role]) => [e, { role, perms: acct.normPerms(d.perms?.[e], role) }]));
 }
 
 /** إضافة مستخدم أو تغيير صلاحيته (role) وصلاحيات الإدخال (perms)، أو إزالته (role = null). */
@@ -264,7 +264,7 @@ export async function setMember(email, role, perms) {
   if (!validEmail(email)) throw new Error('البريد الإلكتروني غير صحيح.');
   const me = acct.current();
   if (email === me.email) throw new Error('هذا بريدك أنت (المالك).');
-  if (role && !['viewer', 'entry', 'reports'].includes(role)) throw new Error('صلاحية غير معروفة.');
+  if (role && !['viewer', 'entry'].includes(role)) throw new Error('صلاحية غير معروفة.');
   if (!navigator.onLine) throw new Error('إدارة المستخدمين تحتاج اتصالاً بالإنترنت.');
   await idToken();
   await ensureOwnLedger();
@@ -273,7 +273,7 @@ export async function setMember(email, role, perms) {
   await commit([
     { update: { name: `${DOCS}/ledgers/${L}`, fields: encFields({
       members: role ? { [email]: role } : {},
-      perms: role ? { [email]: acct.normPerms(perms) } : {},
+      perms: role ? { [email]: acct.normPerms(perms, role) } : {},
     }) }, updateMask: { fieldPaths: [fieldPath('members', email), fieldPath('perms', email)] } },
     { update: { name: `${DOCS}/access/${email}`, fields: encFields({ ledgers: role ? { [L]: info } : {} }) },
       updateMask: { fieldPaths: [fieldPath('ledgers', L)] } },
@@ -292,3 +292,34 @@ export async function sharedWithMe() {
   return list;
 }
 export const sharedCached = () => { try { return JSON.parse(lsGet('cloud.shared')) || []; } catch { return []; } };
+
+// ---- إرسال نسخة إلى حساب Google آخر (صندوق الوارد) ----
+// inbox/{بريد المستلم}/items/{id}: {fromEmail, fromName, sentAt, clients, entries, data}
+const MAX_SEND = 900_000;   // حد مستند Firestore ‏1MB
+export async function sendBackup(email, json, counts) {
+  const to = norm(email), me = acct.current();
+  if (!validEmail(to)) throw new CloudError(0, 'اكتب بريداً صحيحاً.');
+  if (to === norm(me?.email)) throw new CloudError(0, 'هذا بريدك أنت. اكتب بريد الحساب الآخر.');
+  if (new Blob([json]).size > MAX_SEND) throw new CloudError(0, 'النسخة كبيرة على الإرسال. اختر عملاء أقل، أو استخدم «حفظ نسخة كملف على الجهاز».');
+  await idToken();
+  await call(`/inbox/${encodeURIComponent(to)}/items`, { fields: encFields({
+    fromEmail: norm(me?.email), fromName: me?.name || '', sentAt: Date.now(),
+    clients: counts.clients, entries: counts.entries, data: json }) });
+}
+/** النسخ المرسلة إليّ (بلا محتواها). */
+export async function inbox() {
+  await idToken();
+  const me = norm(acct.current()?.email);
+  const j = await call(`/inbox/${encodeURIComponent(me)}/items?pageSize=50&mask.fieldPaths=fromEmail&mask.fieldPaths=fromName&mask.fieldPaths=sentAt&mask.fieldPaths=clients&mask.fieldPaths=entries`);
+  return (j?.documents || []).map(docData).sort((a, b) => b.sentAt - a.sentAt);
+}
+export async function inboxData(id) {
+  const me = norm(acct.current()?.email);
+  const d = docData(await call(`/inbox/${encodeURIComponent(me)}/items/${encodeURIComponent(id)}`));
+  if (!d?.data) throw new CloudError(404, 'لم تعد هذه النسخة موجودة.');
+  return d.data;
+}
+export async function inboxDelete(id) {
+  const me = norm(acct.current()?.email);
+  await call(`/inbox/${encodeURIComponent(me)}/items/${encodeURIComponent(id)}`, null, 'DELETE');
+}

@@ -38,7 +38,8 @@ async function render() {
   // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
   if ((['clients', 'c'].includes(r.name) && !can.clients) || (r.name === 'reports' && !can.reports)
     || (['restore', 'users'].includes(r.name) && !can.manage)) { go('#/'); return; }
-  document.body.dataset.role = acct.role();
+  document.body.classList.toggle('no-clients', !can.clients);
+  document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
   const views = { home: vHome, clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers };
   view.innerHTML = (views[r.name] || vHome)(r.id);
@@ -143,6 +144,13 @@ function renderClientList() {
     recent: [relTime(c.updatedAt), 'آخر تحديث'],
   }[ui.sort] || [money(totals.get(c.id) || 0), 'هذا الشهر']);
 
+  if (!can.viewEntries) {   // يضيف فقط: أسماء العملاء بلا قيود ولا مجاميع
+    box.innerHTML = list.length ? `<div class="group">${list.sort(byName).map((c) => `
+      <a class="row" href="#/c/${encodeURIComponent(c.id)}"><span class="avatar">${esc([...c.name][0] || '؟')}</span>
+        <span class="grow"><span class="title">${esc(c.name)}</span></span>${icon('forward', 16, 'chev')}</a>`).join('')}</div>`
+      : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
+    return;
+  }
   box.innerHTML = list.length ? `<div class="group">${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
       <span class="avatar">${esc([...c.name][0] || '؟')}</span>
@@ -239,10 +247,11 @@ function vClient(id) {
   }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     ${can.manage ? requestBanner(c) : ''}
-    <div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>
+    ${can.viewEntries ? '' : `<div class="note">${icon('lock', 20)}<div class="sm">صلاحيتك في هذا الدفتر: الإضافة فقط، دون عرض القيود السابقة.</div></div>`}
+    ${can.viewEntries ? `<div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>` : ''}
     ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>` : ''}
-    ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
-    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}
+    ${can.viewEntries ? `${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
+    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}` : ''}
   </div>
   ${entryBar(c.id)}`;
 }
@@ -510,6 +519,7 @@ function vSettings() {
     <div class="group">
       <a class="row link" href="#/restore">${icon('history', 18)}<span class="grow">استعادة من نسخة احتياطية</span>${icon('forward', 16, 'chev')}</a>
       <button class="row link" data-act="exportJson">${icon('download', 18)}<span class="grow">حفظ نسخة كملف على الجهاز</span></button>
+      <button class="row link" data-act="sendBackup">${icon('share', 18)}<span class="grow">إرسال نسخة إلى حساب Google آخر</span>${icon('forward', 16, 'chev')}</button>
     </div>` : ''}
 
     <div class="sec-head"><span>التفضيلات</span></div>
@@ -533,19 +543,21 @@ function vSettings() {
 
 // ---------------------------------------------------------------- الدفاتر المشتركة والمستخدمون
 const roleName = (r) => acct.ROLES[r] || r;
+/** وصف صلاحيات دفتر مشترك (من القائمة أو الدفتر المفتوح). */
+const ledgerCaps = (x) => acct.capsText(acct.normPerms(x.perms, x.role));
 
 /** شريط في الرئيسية: أنت داخل دفتر غيرك، أو دفاتر شاركها معك آخرون. */
 function ledgerBanner() {
   const l = shared();
   if (l) {
     return `<div class="ledger-banner">${icon('users', 20)}<span class="grow"><span>دفتر <b>${esc(l.ownerName || l.ownerEmail)}</b></span>
-      <span class="muted xs">صلاحيتك: ${esc(roleName(l.role))}</span></span>
+      <span class="muted xs">صلاحياتك: ${esc(ledgerCaps(l))}</span></span>
       <button class="btn sm" data-act="switchLedger" data-id="">دفتري</button></div>`;
   }
   const list = cloud.sharedCached();
   if (!list.length) return '';
   return list.map((x) => `<button class="ledger-banner link" data-act="switchLedger" data-id="${esc(x.id)}">${icon('users', 20)}
-    <span class="grow"><span>شاركك <b>${esc(x.ownerName || x.ownerEmail)}</b> دفتره</span><span class="muted xs">صلاحيتك: ${esc(roleName(x.role))} · اضغط للفتح</span></span>
+    <span class="grow"><span>شاركك <b>${esc(x.ownerName || x.ownerEmail)}</b> دفتره</span><span class="muted xs">اضغط للفتح</span></span>
     ${icon('forward', 16, 'chev')}</button>`).join('');
 }
 
@@ -555,8 +567,8 @@ function ledgersSection() {
   const row = (id, title, sub, on) => `<button class="row" data-act="switchLedger" data-id="${esc(id)}">${icon(id ? 'users' : 'user', 18)}
     <span class="grow">${title}<span class="muted xs">${sub}</span></span>${on ? '<span class="tone-success">✓</span>' : ''}</button>`;
   const items = [row('', 'دفتري', 'أنا المالك', !cur),
-    ...list.map((x) => row(x.id, `دفتر ${esc(x.ownerName || x.ownerEmail)}`, `${esc(roleName(x.role))} · <span dir="ltr">${esc(x.ownerEmail)}</span>`, cur?.id === x.id))];
-  if (cur && !list.some((x) => x.id === cur.id)) items.push(row(cur.id, `دفتر ${esc(cur.ownerName || cur.ownerEmail)}`, esc(roleName(cur.role)), true));
+    ...list.map((x) => row(x.id, `دفتر ${esc(x.ownerName || x.ownerEmail)}`, `<span dir="ltr">${esc(x.ownerEmail)}</span>${cur?.id === x.id ? ` · ${esc(ledgerCaps(cur))}` : ''}`, cur?.id === x.id))];
+  if (cur && !list.some((x) => x.id === cur.id)) items.push(row(cur.id, `دفتر ${esc(cur.ownerName || cur.ownerEmail)}`, esc(ledgerCaps(cur)), true));
   return `<div class="sec-head"><span>الدفاتر</span></div><div class="group">${items.join('')}</div>
     <p class="foot">الدفاتر التي شاركها معك آخرون تظهر هنا. اضغط على دفتر لفتحه.</p>`;
 }
@@ -577,9 +589,9 @@ function vUsers() {
     <div class="sec-head"><span>المستخدمون المضافون</span></div>
     <div class="group" id="userList"><div class="row muted">جارٍ التحميل…</div></div>
     <button class="btn primary wide" data-act="addUser" style="margin-top:12px">${icon('plus', 18)} إضافة مستخدم</button>
-    <div class="sec-head"><span>الصلاحيات</span></div>
-    <div class="group">${Object.entries(acct.ROLE_HINTS).map(([r, h]) => `<div class="row"><span class="grow"><b>${esc(roleName(r))}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
-    <p class="foot">يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. الحذف وإضافة العملاء وتعديلهم والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
+    <div class="sec-head"><span>الصلاحيات المتاحة</span></div>
+    <div class="group">${Object.values(acct.CAPS).map(([l, h]) => `<div class="row"><span class="grow"><b>${esc(l)}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
+    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. الحذف وإضافة العملاء وتعديلهم والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
   </div>`;
 }
 
@@ -594,7 +606,7 @@ async function loadUsers() {
     if (!$('#userList')) return;
     $('#userList').innerHTML = list.length ? list.map(([email, u]) => `<button class="row" data-act="editUser" data-id="${esc(email)}">
         <span class="avatar">${esc(email[0].toUpperCase())}</span><span class="grow"><span class="title" dir="ltr">${esc(email)}</span>
-        <span class="muted xs">${esc(roleName(u.role))}${u.role === 'entry' ? ` · ${esc(permsText(u.perms))}` : ''}</span></span>${icon('forward', 16, 'chev')}</button>`).join('')
+        <span class="muted xs">${esc(acct.capsText(u.perms))}${u.perms.kinds.length ? ` · ${esc(limitsText(u.perms))}` : ''}</span></span>${icon('forward', 16, 'chev')}</button>`).join('')
       : '<div class="row muted">لم تُضف أي مستخدم بعد.</div>';
   } catch (e) {
     if ($('#userList')) $('#userList').innerHTML = `<div class="row tone-danger">${esc(cloudErrorText(e))}</div>`;
@@ -605,20 +617,24 @@ const cloudErrorText = (e) => (e.code === 'auth' ? 'انتهت جلسة Google �
 const DAY_OPTS = [[0, 'لا'], [1, 'يوم واحد'], [2, 'يومان'], [3, '3 أيام'], [7, 'أسبوع'], [30, 'شهر'], [-1, 'أي تاريخ']];
 const LIMIT_OPTS = [[1, '1'], [2, '2'], [3, '3'], [5, '5'], [10, '10'], [-1, 'مفتوح']];
 const dayText = (n, word) => (n < 0 ? `أي تاريخ ${word}` : n === 0 ? '' : `${DAY_OPTS.find(([v]) => v === n)?.[1] || `${num(n)} أيام`} ${word}`);
-/** وصف مختصر لصلاحيات الإدخال. */
-function permsText(p) {
-  const kinds = p.kinds.length === 2 ? 'قيود وسندات' : p.kinds.length ? acct.KINDS[p.kinds[0]] + ' فقط' : 'بلا إدخال';
+/** وصف مختصر لحدود الإدخال (التاريخ والعدد). */
+function limitsText(p) {
   const dates = [dayText(p.back, 'قبل'), dayText(p.fwd, 'بعد')].filter(Boolean).join(' و') || 'اليوم فقط';
-  return `${kinds} · ${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
+  return `${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
 }
-const permsBox = (p) => `
+const CAP_ORDER = ['view', 'qty', 'receipt', 'reports'];
+const capsBox = (p) => {
+  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : p.kinds.includes(k));
+  const all = CAP_ORDER.every(on);
+  return `<div class="group">
+    <label class="row radio"><input type="checkbox" data-all ${all ? 'checked' : ''}><span class="grow"><b>كل الصلاحيات</b><span class="muted xs">تحديد الصلاحيات الأربع دفعة واحدة</span></span></label>
+    ${CAP_ORDER.map((k) => `<label class="row radio"><input type="checkbox" name="cap" value="${k}" ${on(k) ? 'checked' : ''}>
+      <span class="grow">${esc(acct.CAPS[k][0])}<span class="muted xs">${esc(acct.CAPS[k][1])}</span></span></label>`).join('')}
+  </div>`;
+};
+const limitsBox = (p) => `
   <div class="perm-box" data-perms>
-    <div class="sec-head"><span>صلاحيات الإدخال</span></div>
-    <div class="group">
-      ${Object.entries(acct.KINDS).map(([k, l]) => `<label class="row radio"><input type="checkbox" name="kind" value="${k}" ${p.kinds.includes(k) ? 'checked' : ''}>
-        <span class="grow">${k === 'qty' ? 'قيد جديد (الكمية)' : 'سند استلام (المبلغ)'}</span></label>`).join('')}
-    </div>
-    <div class="sec-head"><span>التاريخ والعدد</span></div>
+    <div class="sec-head"><span>حدود الإدخال: التاريخ والعدد</span></div>
     <div class="group">
       <label class="field"><span>أيام قبل اليوم</span><select name="back">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.back === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field"><span>أيام بعد اليوم</span><select name="fwd">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.fwd === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -627,21 +643,18 @@ const permsBox = (p) => `
     <p class="foot">اليوم مسموح دائماً. الحد اليومي لكل نوع على حدة (قيود / سندات) للعميل الواحد. أنت كمدير بلا حدود.</p>
   </div>`;
 
-const roleOptions = (sel) => ['entry', 'viewer', 'reports'].map((r) => `
-  <label class="row radio"><input type="radio" name="role" value="${r}" ${r === sel ? 'checked' : ''}>
-    <span class="grow"><b>${esc(roleName(r))}</b><span class="muted xs">${esc(acct.ROLE_HINTS[r])}</span></span></label>`).join('');
-
-/** إضافة مستخدم (email فارغ) أو تعديل صلاحيته/إزالته. */
+/** إضافة مستخدم (email فارغ) أو تعديل صلاحياته/إزالته. */
 function userForm(email = '') {
   const editing = !!email;
+  const p0 = usersCache[email]?.perms || acct.DEFAULT_PERMS;
   sheet(`<form class="form" novalidate>
-    <div class="sheet-nav center-title"><b>${editing ? 'صلاحية المستخدم' : 'إضافة مستخدم'}</b></div>
+    <div class="sheet-nav center-title"><b>${editing ? 'صلاحيات المستخدم' : 'إضافة مستخدم'}</b></div>
     <div class="group">${editing
       ? `<div class="row"><span class="grow">البريد</span><span class="muted" dir="ltr">${esc(email)}</span></div>`
       : `<label class="field"><span>بريد Google</span><input name="email" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" autocapitalize="off"></label>`}</div>
-    <div class="sec-head"><span>الصلاحية</span></div>
-    <div class="group">${roleOptions(usersCache[email]?.role || 'entry')}</div>
-    ${permsBox(usersCache[email]?.perms || acct.DEFAULT_PERMS)}
+    <div class="sec-head"><span>الصلاحيات (اختر واحدة أو أكثر)</span></div>
+    ${capsBox(p0)}
+    ${limitsBox(p0)}
     <p class="err" hidden></p>
     <div class="form-actions">
       <button type="submit" class="btn primary" data-save>${editing ? 'حفظ' : 'إضافة'}</button>
@@ -652,29 +665,38 @@ function userForm(email = '') {
     const f = $('form', w), err = $('.err', w), save = $('[data-save]', w);
     $('[data-close]', w).onclick = close;
     const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; };
-    const run = async (mail, role, msg, perms) => {
+    const run = async (mail, perms, msg) => {
       save.disabled = true;
-      try { await cloud.setMember(mail, role, perms); close(); toast(msg, 'ok'); loadUsers(); }
+      try { await cloud.setMember(mail, perms ? acct.roleFor(perms) : null, perms); close(); toast(msg, 'ok'); loadUsers(); }
       catch (e) { fail(cloudErrorText(e)); }
     };
-    const box = $('[data-perms]', w);
-    const syncBox = () => { box.hidden = f.role.value !== 'entry'; };
-    syncBox();
-    f.addEventListener('change', (e) => { if (e.target.name === 'role') syncBox(); });
-    const readPerms = () => ({ kinds: [...f.querySelectorAll('input[name=kind]:checked')].map((x) => x.value),
-      back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) });
+    const caps = () => [...f.querySelectorAll('input[name=cap]')];
+    const allBox = $('[data-all]', w), box = $('[data-perms]', w);
+    const refresh = () => {
+      const on = caps().filter((x) => x.checked).map((x) => x.value);
+      allBox.checked = on.length === caps().length;
+      allBox.indeterminate = on.length > 0 && on.length < caps().length;
+      box.hidden = !on.some((k) => k === 'qty' || k === 'receipt');   // الحدود تخص الإدخال فقط
+    };
+    allBox.onchange = () => { caps().forEach((x) => { x.checked = allBox.checked; }); refresh(); err.hidden = true; };
+    caps().forEach((x) => x.addEventListener('change', () => { refresh(); err.hidden = true; }));
+    refresh();
+    const readPerms = () => {
+      const on = new Set(caps().filter((x) => x.checked).map((x) => x.value));
+      return { view: on.has('view'), reports: on.has('reports'), kinds: ['qty', 'receipt'].filter((k) => on.has(k)),
+        back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) };
+    };
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const mail = editing ? email : f.email.value.trim().toLowerCase();
-      const role = f.role.value;
       if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
       if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
-      const perms = role === 'entry' ? readPerms() : acct.DEFAULT_PERMS;
-      if (role === 'entry' && !perms.kinds.length) return fail('اختر نوعاً واحداً على الأقل: قيد أو سند استلام.');
-      const extra = role === 'entry' ? `\n${permsText(perms)}` : '';
-      if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحية: ${roleName(role)}${extra}\n${acct.ROLE_HINTS[role]}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
-      run(mail, role, editing ? 'حُدّثت الصلاحية' : 'أُضيف المستخدم ✓', perms);
+      const perms = readPerms();
+      if (!perms.view && !perms.reports && !perms.kinds.length) return fail('اختر صلاحية واحدة على الأقل.');
+      const text = acct.capsText(perms) + (perms.kinds.length ? `\n${limitsText(perms)}` : '');
+      if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحيات: ${text}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
+      run(mail, perms, editing ? 'حُدّثت الصلاحيات' : 'أُضيف المستخدم ✓');
     };
     const rm = $('[data-remove]', w);
     if (rm) rm.onclick = async () => {
@@ -700,6 +722,9 @@ async function switchLedger(id) {
 function vRestore() {
   return navBar({ back: ['#/settings', 'الإعدادات'], title: 'الاستعادة' }) + `
   <div class="page">
+    <div class="note">${icon('history', 20)}<div class="sm">عند اختيار نسخة تختار: <b>دمج</b> (يضيف الجديد فقط ويتجاوز المكرر) أو <b>استبدال</b> كل البيانات.</div></div>
+    ${cloud.configured() ? `<div class="sec-head"><span>مرسلة إليك من حسابات أخرى</span></div>
+    <div class="group" id="inboxList"><div class="row muted">جارٍ التحميل…</div></div>` : ''}
     <div class="sec-head"><span>Google Drive</span></div>
     <div class="group" id="cloudList"><div class="row muted">${auth.linked ? 'جارٍ التحميل…' : 'اسمح بالنسخ على Google Drive من الإعدادات لعرض النسخ السحابية.'}</div></div>
     <div class="sec-head"><span>على هذا الجهاز</span></div>
@@ -710,7 +735,85 @@ function vRestore() {
   </div>`;
 }
 
+async function loadInbox() {
+  const box = $('#inboxList');
+  if (!box) return;
+  if (!navigator.onLine) { box.innerHTML = '<div class="row muted">لا يوجد اتصال بالإنترنت.</div>'; return; }
+  if (!cloud.uid()) { box.innerHTML = '<div class="row muted">سجّل الخروج ثم الدخول مرة أخرى لتفعيل الاستلام.</div>'; return; }
+  try {
+    const list = await cloud.inbox();
+    if (!$('#inboxList')) return;
+    $('#inboxList').innerHTML = list.length ? list.map((x) => `<button class="row" data-act="restoreInbox" data-id="${esc(x.id)}">
+        <span class="avatar">${esc((x.fromName || x.fromEmail)[0] || '؟')}</span>
+        <span class="grow"><span class="title">من ${esc(x.fromName || x.fromEmail)}</span><span class="muted xs"><span dir="ltr">${esc(x.fromEmail)}</span> · ${fmtDateTime(x.sentAt)}</span></span>
+        <span class="muted xs">${num(x.clients)} عميل · ${num(x.entries)} قيد</span></button>`).join('')
+      : '<div class="row muted">لا توجد نسخ مرسلة إليك.</div>';
+  } catch (e) {
+    if ($('#inboxList')) $('#inboxList').innerHTML = `<div class="row tone-danger">${esc(cloudErrorText(e))}</div>`;
+  }
+}
+
+/** إرسال نسخة من عملاء محددين (بقيودهم فقط) إلى حساب Google آخر. */
+async function sendForm() {
+  if (!cloud.configured()) return toast('الإرسال يحتاج إعداد Firebase أولاً.', 'bad');
+  if (!cloud.uid()) return toast('سجّل الخروج ثم الدخول مرة أخرى لتفعيل الإرسال.', 'bad');
+  const clients = (await db.allClients()).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  if (!clients.length) return toast('لا يوجد عملاء لإرسالهم.', 'bad');
+  const counts = new Map(clients.map((c) => [c.id, 0]));
+  for (const e of await db.allEntries()) if (counts.has(e.clientId)) counts.set(e.clientId, counts.get(e.clientId) + 1);
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>إرسال نسخة</b></div>
+    <div class="group"><label class="field"><span>بريد Google</span><input name="email" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" autocapitalize="off"></label></div>
+    <div class="sec-head"><span>العملاء المرسلون</span></div>
+    <div class="group send-list">
+      <label class="row radio"><input type="checkbox" data-all checked><span class="grow"><b>كل العملاء</b></span><span class="muted xs">${num(clients.length)}</span></label>
+      ${clients.map((c) => `<label class="row radio"><input type="checkbox" name="cid" value="${esc(c.id)}" checked>
+        <span class="grow">${esc(c.name)}</span><span class="muted xs">${num(counts.get(c.id))} قيد</span></label>`).join('')}
+    </div>
+    <p class="foot">تُرسل بيانات العملاء المختارين وقيودهم فقط. تصل إلى صاحب البريد داخل التطبيق: الإعدادات ← استعادة من نسخة احتياطية ← «مرسلة إليك»، ويختار الدمج أو الاستبدال.</p>
+    <p class="err" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn primary" data-save>إرسال</button>
+      <button type="button" class="btn" data-close>إلغاء</button>
+    </div>
+  </form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w), save = $('[data-save]', w), all = $('[data-all]', w);
+    const boxes = () => [...f.querySelectorAll('input[name=cid]')];
+    const picked = () => boxes().filter((x) => x.checked).map((x) => x.value);
+    const refresh = () => {
+      const n = picked().length;
+      all.checked = n === boxes().length; all.indeterminate = n > 0 && n < boxes().length;
+      save.textContent = n === boxes().length ? 'إرسال الكل' : n === 1 ? 'إرسال عميل واحد' : n === 2 ? 'إرسال عميلين' : n ? `إرسال ${num(n)} ${n <= 10 ? 'عملاء' : 'عميلاً'}` : 'إرسال';
+      err.hidden = true;
+    };
+    all.onchange = () => { boxes().forEach((x) => { x.checked = all.checked; }); refresh(); };
+    boxes().forEach((x) => x.addEventListener('change', refresh));
+    refresh();
+    $('[data-close]', w).onclick = close;
+    const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const mail = f.email.value.trim().toLowerCase(), ids = picked();
+      if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
+      if (!ids.length) return fail('اختر عميلاً واحداً على الأقل.');
+      const entries = ids.reduce((s, id) => s + counts.get(id), 0);
+      if (!(await confirmBox('إرسال النسخة؟', `إلى: ${mail}
+${num(ids.length)} عميل · ${num(entries)} قيد
+
+سيتمكن صاحب هذا البريد من إضافتها إلى تطبيقه.`, 'إرسال'))) return;
+      save.disabled = true;
+      try {
+        const snap = await db.makeSnapshot(new Set(ids));
+        await cloud.sendBackup(mail, JSON.stringify(snap), { clients: ids.length, entries });
+        close(); toast('أُرسلت النسخة ✓', 'ok');
+      } catch (x) { fail(cloudErrorText(x)); }
+    };
+    setTimeout(() => f.email.focus(), 300);
+  });
+}
+
 async function loadCloudList() {
+  loadInbox();
   const local = await db.listLocalBackups();
   const ll = $('#localList');
   if (ll) ll.innerHTML = local.length ? local.map((b) => `<button class="row" data-act="restoreLocal" data-id="${esc(b.id)}">
@@ -858,6 +961,11 @@ const KIND_UI = {
   qty: { title: 'قيد جديد', save: 'حفظ القيد', saved: 'حُفظ القيد', unit: 'قيد', one: 'قيد سابق', two: 'قيدان سابقان', many: 'قيود سابقة', ic: 'box' },
   receipt: { title: 'سند استلام', save: 'حفظ السند', saved: 'حُفظ سند الاستلام', unit: 'سند', one: 'سند سابق', two: 'سندان سابقان', many: 'سندات سابقة', ic: 'cash' },
 };
+/** «قيدين» / «3 قيود» / «12 قيداً» ونحوها. */
+const countOf = (n, kind) => {
+  const [two, few, many] = kind === 'qty' ? ['قيدين', 'قيود', 'قيداً'] : ['سندين', 'سندات', 'سنداً'];
+  return n === 2 ? two : n <= 10 ? `${num(n)} ${few}` : `${num(n)} ${many}`;
+};
 function entryForm(client, kind = 'qty') {
   const K = KIND_UI[kind];
   if (!can.addKind(kind)) { toast('ليست لديك صلاحية لهذا الإدخال', 'bad'); return; }
@@ -877,10 +985,9 @@ function entryForm(client, kind = 'qty') {
     <div class="day-note" data-date-note hidden></div>
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
-    <div class="group">${kind === 'qty'
-      ? `<label class="field"><span>الكمية <b class="tone-danger">*</b></span><input name="value" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>`
-      : `<label class="field"><span>المبلغ المستلم (ريال) <b class="tone-danger">*</b></span><input name="value" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>`}
-    </div>
+    <div class="group" data-values></div>
+    <button type="button" class="btn add-value" data-add>${icon('plus', 18)} ${kind === 'qty' ? 'إضافة كمية' : 'إضافة مبلغ'}</button>
+    <p class="foot">كل ${kind === 'qty' ? 'كمية' : 'مبلغ'} تُحفظ ${kind === 'qty' ? 'كقيد مستقل' : 'كسند مستقل'} بنفس التاريخ والملاحظة.</p>
     <div class="sec-head"><span>ملاحظات</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
     <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل ${K.unit === 'قيد' ? 'القيد' : 'السند'}، ويمكن حذفه فقط. التاريخ المسموح: ${esc(db.dateRuleText())}.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.` : ''}</p>
@@ -895,6 +1002,28 @@ function entryForm(client, kind = 'qty') {
     mountCalendar(cal, f.date, min, max);
     $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
     const clientId = () => client?.id || f.client?.value || '';
+    // أسطر القيم: كل سطر يُحفظ قيداً (أو سنداً) مستقلاً.
+    const vals = $('[data-values]', w), addBtn = $('[data-add]', w);
+    const label = kind === 'qty' ? 'الكمية' : 'المبلغ المستلم (ريال)';
+    const inputs = () => [...vals.querySelectorAll('input[data-value]')];
+    const remaining = () => limit - (clientId() ? sameDay().length : 0);
+    const renumber = () => {
+      const rows = [...vals.children], many = rows.length > 1;
+      rows.forEach((r, i) => { r.querySelector('[data-label]').innerHTML = `${label}${many ? ` ${num(i + 1)}` : ''} <b class="tone-danger">*</b>`; });
+      addBtn.disabled = rows.length >= remaining();
+      save.textContent = many ? `حفظ ${countOf(rows.length, kind)}` : K.save;
+    };
+    const addRow = (focus = true) => {
+      const row = document.createElement('div');
+      row.className = 'field value-row';
+      row.innerHTML = `<span data-label></span><input data-value inputmode="decimal" placeholder="أكبر من 0" autocomplete="off">
+        ${vals.children.length ? `<button type="button" class="nav-btn" data-remove aria-label="حذف السطر">${icon('x', 18)}</button>` : ''}`;
+      vals.append(row);
+      row.querySelector('[data-remove]')?.addEventListener('click', () => { row.remove(); renumber(); err.hidden = true; });
+      renumber();
+      if (focus) row.querySelector('input').focus();
+    };
+    addBtn.onclick = () => { if (vals.children.length < remaining()) addRow(); };
     // تنبيه إذا لم يكن التاريخ اليوم
     const refreshDate = () => {
       const v = f.date.value, other = v !== now;
@@ -915,29 +1044,47 @@ function entryForm(client, kind = 'qty') {
         ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} لهذا العميل في ${esc(fmtDate(f.date.value))}. اختر يوماً آخر.</span>`
         : `${icon('alert', 18)}<span><b>تنبيه:</b> ${prev} لهذا العميل في نفس اليوم. هذا رقم ${num(n + 1)}${Number.isFinite(limit) ? ` من ${num(limit)}` : ''}.</span>`;
       save.disabled = full;
+      if (vals.children.length) renumber();
     };
+    addRow(false);
     refreshDate(); refreshDay();
     f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDate(); refreshDay(); });
     if (f.client) f.client.addEventListener('change', () => { err.hidden = true; refreshDay(); });
-    setTimeout(() => (f.client || f.value).focus(), 300);
+    setTimeout(() => (f.client || inputs()[0]).focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
-      const value = f.value.value.trim() ? parseNumber(f.value.value) : null, note = f.note.value.trim();
+      const note = f.note.value.trim();
       if (!clientId()) return fail('اختر العميل.', f.client);
       if (!f.date.value) return fail('اختر التاريخ');
       if (f.date.value < min || f.date.value > max) { f.date.value = now; refreshDate(); refreshDay(); return fail(`التاريخ المسموح لك: ${db.dateRuleText()}.`); }
-      const label = kind === 'qty' ? 'الكمية' : 'المبلغ';
-      if (!f.value.value.trim()) return fail(`أدخل ${label} (أكبر من صفر).`, f.value);
-      if (value == null || !Number.isFinite(value) || value <= 0) return fail(kind === 'qty' ? 'الكمية يجب أن تكون أكبر من صفر.' : 'المبلغ يجب أن يكون أكبر من صفر.', f.value);
-      if (sameDay().length >= limit) { refreshDay(); return fail(`لا يمكن إضافة أكثر من ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.`); }
-      save.disabled = true;
+      const what = kind === 'qty' ? 'الكمية' : 'المبلغ', many = inputs().length > 1;
+      const values = [];
+      for (const [i, inp] of inputs().entries()) {
+        const where = many ? ` (السطر ${num(i + 1)})` : '';
+        if (!inp.value.trim()) return fail(`أدخل ${what}${where}، أو احذف السطر.`, inp);
+        const v = parseNumber(inp.value);
+        if (v == null || !Number.isFinite(v) || v <= 0) return fail(`${kind === 'qty' ? 'الكمية يجب أن تكون' : 'المبلغ يجب أن يكون'} أكبر من صفر${where}.`, inp);
+        values.push(v);
+      }
+      if (values.length > remaining()) { refreshDay(); return fail(`المتبقي لهذا العميل اليوم ${num(Math.max(0, remaining()))} فقط (الحد ${num(limit)}). احذف بعض الأسطر.`); }
+      save.disabled = true; addBtn.disabled = true;
+      let saved = 0;
       try {
-        await db.addEntry({ clientId: clientId(), kind, date: f.date.value, ...(kind === 'qty' ? { qty: value } : { amount: value }), note, by: acct.current()?.email || '' });
-      } catch (ex) { save.disabled = false; return fail(ex.message); }
+        for (const v of values) {
+          await db.addEntry({ clientId: clientId(), kind, date: f.date.value, ...(kind === 'qty' ? { qty: v } : { amount: v }), note, by: acct.current()?.email || '' });
+          saved++;
+          inputs()[0].closest('.value-row').remove();   // ما حُفظ يُزال حتى لا يتكرر عند إعادة المحاولة
+        }
+      } catch (ex) {
+        if (!vals.children.length) addRow(false);
+        else vals.firstElementChild.querySelector('[data-remove]')?.remove();
+        save.disabled = false; renumber();
+        return fail((saved ? `حُفظ ${num(saved)}، وتعذّر الباقي: ` : '') + ex.message);
+      }
       close();
-      toast(K.saved, 'ok');
+      toast(saved > 1 ? `حُفظ ${countOf(saved, kind)}` : K.saved, 'ok');
     };
   });
 }
@@ -1075,10 +1222,33 @@ async function shareOrDownload(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-async function doRestore(fn) {
-  if (!(await confirmBox('استبدال كل البيانات الحالية بهذه النسخة؟', 'ستُحفظ نسخة من بياناتك الحالية تلقائياً قبل الاستعادة.', 'استعادة', true))) return;
-  try { await fn(); toast('تمت الاستعادة', 'ok'); go('#/'); }
-  catch (e) { toast('فشلت الاستعادة: ' + e.message, 'bad'); }
+/** اختيار طريقة الاستعادة: merge | replace | remove (للوارد) | null. */
+function restoreMode(extra = []) {
+  return new Promise((resolve) => {
+    let done = false;
+    const opts = [['merge', 'btn primary wide', 'دمج: إضافة الجديد فقط'], ['replace', 'btn danger wide', 'استبدال كل البيانات'], ...extra, ['', 'btn wide', 'إلغاء']];
+    sheet(`<div class="dialog"><h3>طريقة الاستعادة</h3>
+      <p class="muted"><b>الدمج</b> يُبقي بياناتك الحالية ويضيف العملاء والقيود الجديدة فقط، ويتجاوز المكرر.<br><b>الاستبدال</b> يحذف بياناتك الحالية ويضع النسخة مكانها.</p>
+      ${opts.map(([v, cls, l]) => `<button class="${cls}" data-r="${v}">${esc(l)}</button>`).join('')}</div>`, (w, close) => {
+      w.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { done = true; close(); resolve(b.dataset.r || null); });
+      w.addEventListener('click', (e) => { if (e.target === w && !done) resolve(null); });
+    });
+  });
+}
+/** getJson: دالة تعيد نص النسخة. */
+async function doRestore(getJson, extra = [], onExtra) {
+  const mode = await restoreMode(extra);
+  if (!mode) return;
+  if (mode !== 'merge' && mode !== 'replace') return onExtra?.(mode);
+  if (mode === 'replace' && !(await confirmBox('استبدال كل البيانات الحالية بهذه النسخة؟', 'ستُحفظ نسخة من بياناتك الحالية تلقائياً قبل الاستعادة.', 'استبدال', true))) return;
+  try {
+    const r = await sync.restoreJson(await getJson(), mode);
+    if (mode === 'merge') {
+      const parts = [r.clients && `${num(r.clients)} عميل جديد`, r.entries && `${num(r.entries)} قيد جديد`].filter(Boolean);
+      toast(parts.length ? `أُضيف ${parts.join(' و')}${r.skipped ? ` · تُجووز ${num(r.skipped)} مكرر` : ''}` : 'لا جديد: كل ما في النسخة موجود لديك', parts.length ? 'ok' : undefined);
+    } else toast('تمت الاستعادة', 'ok');
+    go('#/');
+  } catch (e) { toast('فشلت الاستعادة: ' + (e.message || e), 'bad'); }
 }
 
 const actions = {
@@ -1161,11 +1331,13 @@ const actions = {
     const snap = await db.makeSnapshot();
     shareOrDownload(`ANAS-backup-${today()}.json`, JSON.stringify(snap), 'application/json');
   },
-  restoreLocal: (el) => doRestore(async () => {
-    const b = (await db.listLocalBackups()).find((x) => x.id === el.dataset.id);
-    await sync.restoreJson(b.data);
+  restoreLocal: (el) => doRestore(async () => (await db.listLocalBackups()).find((x) => x.id === el.dataset.id).data),
+  restoreCloud: (el) => doRestore(() => sync.cloudJson(el.dataset.id)),
+  restoreInbox: (el) => doRestore(() => cloud.inboxData(el.dataset.id), [['remove', 'btn wide danger-text', 'حذف من الوارد']], async () => {
+    if (!(await confirmBox('حذف هذه النسخة من الوارد؟', 'لن تتأثر بياناتك.', 'حذف', true))) return;
+    try { await cloud.inboxDelete(el.dataset.id); toast('حُذفت', 'ok'); loadInbox(); } catch (e) { toast(cloudErrorText(e), 'bad'); }
   }),
-  restoreCloud: (el) => doRestore(() => sync.restoreFromCloud({ id: el.dataset.id })),
+  sendBackup: () => sendForm(),
 };
 
 const changeActions = {
@@ -1183,7 +1355,7 @@ const changeActions = {
     const f = el.files?.[0]; el.value = '';
     if (!f) return;
     const text = await f.text();
-    doRestore(() => sync.restoreJson(text));
+    doRestore(() => text);
   },
 };
 

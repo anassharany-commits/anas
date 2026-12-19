@@ -306,8 +306,14 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const isoDate = (d) => iso(new Date(parseYmd(d).getTime() + 12 * 3600e3).getTime());   // منتصف النهار لتفادي انزياح المنطقة الزمنية
 const money2 = (minor) => (minor / 100).toFixed(2).replace(/\.?0+$/, '') || '0';
 
-export async function makeSnapshot() {
-  const [clients, entries, deleted] = await Promise.all([allClients(), allEntries(), allDeleted()]);
+/** only: مجموعة معرّفات عملاء لنسخة جزئية (العملاء وقيودهم فقط، بلا سجل المحذوفات). */
+export async function makeSnapshot(only = null) {
+  let [clients, entries, deleted] = await Promise.all([allClients(), allEntries(), allDeleted()]);
+  if (only) {
+    clients = clients.filter((c) => only.has(c.id));
+    entries = entries.filter((e) => only.has(e.clientId));
+    deleted = [];
+  }
   const byClient = new Map(clients.map((c) => [c.id, []]));
   for (const e of entries) byClient.get(e.clientId)?.push(e);
   return {
@@ -394,6 +400,49 @@ export async function restoreSnapshot(snapshot) {
       }
     }
   });
+}
+
+/**
+ * دمج نسخة مع البيانات الحالية دون حذف أي شيء: يُضاف الجديد فقط.
+ * العميل نفسه (بنفس المعرّف أو نفس الاسم) لا يتكرر، وتُضاف إليه قيوده الجديدة.
+ * القيد المكرر (نفس المعرّف، أو نفس المحتوى ووقت التسجيل) يُتجاوز، والقيد المحذوف سابقاً لا يعود.
+ */
+export async function mergeSnapshot(snapshot) {
+  mustManage();
+  validateSnapshot(snapshot);
+  const [clients, entries, deleted] = await Promise.all([allClients(), allEntries(), allDeleted()]);
+  const byId = new Map(clients.map((c) => [c.id, c]));
+  const byName = new Map(clients.map((c) => [nameKey(c.name), c]));
+  const entryIds = new Set(entries.map((e) => e.id)), deletedIds = new Set(deleted.map((d) => d.id));
+  const sig = (e) => [e.clientId, e.date, kindOf(e), e.qty, e.amount, e.note || '', e.createdAt].join('|');
+  const sigs = new Set(entries.map(sig));
+  const newClients = [], newEntries = [];
+  let skipped = 0, sameClients = 0;
+  for (const c of snapshot.clients) {
+    const id = String(c.id).toLowerCase(), name = String(c.name ?? '').replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+    let target = byId.get(id) || byName.get(nameKey(name));
+    if (target) sameClients++;
+    else {
+      target = { id, name, phone: '', notes: c.notes ?? '', createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() };
+      newClients.push(target); byId.set(id, target); byName.set(nameKey(name), target);
+    }
+    for (const e of c.entries ?? []) {
+      const eid = String(e.id).toLowerCase();
+      const rec = { id: eid, ...(e.kind ? { kind: e.kind } : {}), clientId: target.id, date: ymd(new Date(Date.parse(e.date))),
+        qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
+        createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() };
+      if (entryIds.has(eid) || deletedIds.has(eid) || sigs.has(sig(rec))) { skipped++; continue; }
+      entryIds.add(eid); sigs.add(sig(rec)); newEntries.push(rec);
+    }
+  }
+  if (newClients.length || newEntries.length) {
+    await write(['clients', 'entries'], (tx) => {
+      for (const c of newClients) { tx.objectStore('clients').put(c); queue(tx, 'clients', c.id); }
+      for (const e of newEntries) { tx.objectStore('entries').put(e); queue(tx, 'entries', e.id); }
+    });
+  }
+  return { clients: newClients.length, sameClients, entries: newEntries.length, skipped };
 }
 
 // ---- النسخ المحلية (داخل IndexedDB): نسخة لكل ساعة، آخر 72 ----
