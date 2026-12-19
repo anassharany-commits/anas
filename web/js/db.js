@@ -1,6 +1,6 @@
 // التخزين المحلي الدائم: IndexedDB. كل عملية كتابة معاملة (transaction) ذرّية.
 import { uuid, toMinor, fromMinor, parseYmd, ymd } from './util.js';
-import { dbName, can } from './account.js';
+import { dbName, can, perms, KINDS } from './account.js';
 
 const NO_PERMISSION = 'ليست لديك صلاحية لهذه العملية في هذا الدفتر.';
 const mustManage = () => { if (!can.manage) throw new Error(NO_PERMISSION); };
@@ -235,28 +235,42 @@ export async function deleteClient(id) {
   });
 }
 // ---- القيود ----
-/** الحد الأقصى لقيود العميل الواحد في اليوم الواحد. */
-export const DAILY_LIMIT = 5;
 
 /** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
 /** التواريخ المسموحة للقيد الجديد: أمس، اليوم، غداً. */
+/** التواريخ المسموحة حسب صلاحية المستخدم: المالك أي تاريخ، والمستخدم المضاف ما حدده له المالك. */
 export function entryDateRange(base = new Date()) {
   const d = (n) => ymd(new Date(base.getFullYear(), base.getMonth(), base.getDate() + n));
-  return { min: d(-1), now: d(0), max: d(1) };
+  const p = perms();
+  return { min: p.back < 0 ? '2000-01-01' : d(-p.back), now: d(0), max: p.fwd < 0 ? '2099-12-31' : d(p.fwd), back: p.back, fwd: p.fwd };
 }
+/** وصف التواريخ المسموحة للمستخدم. */
+export function dateRuleText() {
+  const { back, fwd } = perms();
+  if (back < 0 && fwd < 0) return 'أي تاريخ';
+  const part = (n, one, many) => (n < 0 ? `أي يوم ${many}` : n === 0 ? '' : n === 1 ? one : `حتى ${n} أيام ${many}`);
+  return ['اليوم', part(back, 'أمس', 'قبله'), part(fwd, 'غداً', 'بعده')].filter(Boolean).join('، ');
+}
+/** الحد اليومي لكل نوع للعميل الواحد (Infinity = مفتوح للمدير أو حسب صلاحية المستخدم). */
+export const dailyLimit = () => (perms().limit < 0 ? Infinity : perms().limit);
 
-export async function addEntry({ clientId, date, qty, amount, note = '', by = '' }) {
-  if (!can.addEntry) throw new Error(NO_PERMISSION);
+/** نوع القيد: qty (قيد كمية بلا مبلغ) أو receipt (سند استلام بمبلغ بلا كمية). القيود القديمة بلا نوع تُعامل حسب محتواها. */
+export const kindOf = (e) => e.kind || (e.qty > 0 ? 'qty' : 'receipt');
+
+export async function addEntry({ clientId, kind, date, qty = 0, amount = 0, note = '', by = '' }) {
+  if (!(kind in KINDS)) throw new Error('نوع الإدخال غير معروف.');
+  if (!can.addKind(kind)) throw new Error(NO_PERMISSION);
   const { min, max } = entryDateRange();
-  if (!date || date < min || date > max) throw new Error('تاريخ القيد يكون اليوم، أو أمس أو غداً فقط.');
-  if (!(Number(qty) > 0)) throw new Error('الكمية يجب أن تكون أكبر من صفر.');
-  if (!(Number(amount) >= 0)) throw new Error('المبلغ يجب أن يكون صفراً أو أكثر.');
-  const sameDay = (await entriesFor(clientId)).filter((e) => e.date === date).length;
-  if (sameDay >= DAILY_LIMIT) throw new Error(`لا يمكن إضافة أكثر من ${DAILY_LIMIT} قيود للعميل في اليوم.`);
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < min || date > max) throw new Error(`التاريخ المسموح لك: ${dateRuleText()}.`);
+  if (kind === 'qty') { if (!(Number(qty) > 0)) throw new Error('الكمية يجب أن تكون أكبر من صفر.'); amount = 0; }
+  else { if (!(Number(amount) > 0)) throw new Error('المبلغ يجب أن يكون أكبر من صفر.'); qty = 0; }
+  const limit = dailyLimit();
+  const sameDay = (await entriesFor(clientId)).filter((e) => e.date === date && kindOf(e) === kind).length;
+  if (sameDay >= limit) throw new Error(`لا يمكن إضافة أكثر من ${limit} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.`);
   return write(['entries', 'clients'], (tx) => {
     const now = Date.now();
     const id = uuid();
-    tx.objectStore('entries').add({ id, clientId, date, qty: Math.round(qty * 100) / 100,
+    tx.objectStore('entries').add({ id, clientId, kind, date, qty: Math.round(qty * 100) / 100,
       amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
     queue(tx, 'entries', id);
     touchClient(tx, clientId, now);
@@ -310,7 +324,7 @@ export async function makeSnapshot() {
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
           .map((e) => ({
-            id: e.id.toUpperCase(),
+            id: e.id.toUpperCase(), kind: kindOf(e),
             date: iso(new Date(parseYmd(e.date).getTime() + 12 * 3600e3).getTime()), // منتصف النهار لتفادي انزياح المنطقة الزمنية
             quantity: e.qty,
             amountReceived: (e.amount / 100).toFixed(2).replace(/\.?0+$/, '') || '0',
@@ -320,7 +334,7 @@ export async function makeSnapshot() {
       })),
     // سجل القيود المحذوفة (حقل إضافي؛ تتجاهله النسخ الأقدم من التطبيق).
     deletedEntries: deleted.sort((a, b) => a.deletedAt - b.deletedAt).map((d) => ({
-      id: d.id.toUpperCase(), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
+      id: d.id.toUpperCase(), kind: kindOf(d), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
       date: isoDate(d.date), quantity: d.qty, amountReceived: money2(d.amount), note: d.note,
       createdAt: iso(d.createdAt), deletedAt: iso(d.deletedAt), reason: d.reason || 'entry',
     })),
@@ -359,7 +373,7 @@ export async function restoreSnapshot(snapshot) {
       const id = String(d.id).toLowerCase();
       deletedIds.add(id);
       queue(tx, 'deleted', id);
-      ds.put({ id, clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
+      ds.put({ id, ...(d.kind ? { kind: d.kind } : {}), clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
         qty: Number(d.quantity) || 0, amount: toMinor(Number(d.amountReceived) || 0), note: d.note ?? '',
         createdAt: Date.parse(d.createdAt) || 0, updatedAt: Date.parse(d.createdAt) || 0,
         deletedAt: Date.parse(d.deletedAt) || Date.now(), reason: d.reason || 'entry' });
@@ -374,7 +388,7 @@ export async function restoreSnapshot(snapshot) {
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;
         queue(tx, 'entries', String(e.id).toLowerCase());
-        es.put({ id: String(e.id).toLowerCase(), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
+        es.put({ id: String(e.id).toLowerCase(), ...(e.kind ? { kind: e.kind } : {}), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });
       }

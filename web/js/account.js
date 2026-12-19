@@ -44,7 +44,7 @@ export const ROLES = {
 };
 export const ROLE_HINTS = {
   viewer: 'يرى العملاء والقيود والتقارير فقط، ولا يضيف ولا يحذف شيئاً.',
-  entry: 'يرى العملاء ويضيف قيوداً جديدة فقط. لا يحذف، ولا يضيف عملاء، ولا يرى التقارير.',
+  entry: 'يرى العملاء ويضيف قيوداً أو سندات استلام جديدة حسب ما تحدده له (النوع والتاريخ والعدد اليومي). لا يحذف، ولا يضيف عملاء، ولا يرى التقارير.',
   reports: 'يرى التقارير ويشاركها فقط، ولا يرى صفحة العملاء والقيود.',
 };
 export const ledger = () => read(key('ledger.active'), null);
@@ -57,6 +57,21 @@ export const can = {
   get clients() { return role() !== 'reports'; },
   get reports() { return role() !== 'entry'; },
   get addEntry() { return ['owner', 'entry'].includes(role()); },
+  /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند استلام). */
+  addKind(kind) { return this.addEntry && perms().kinds.includes(kind); },
   /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين. */
   get manage() { return role() === 'owner'; },
 };
+
+// ---- صلاحيات الإدخال لمُدخل القيود (يحددها المالك لكل مستخدم) ----
+export const KINDS = { qty: 'قيد', receipt: 'سند استلام' };
+/** back/fwd: عدد الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح). */
+export const DEFAULT_PERMS = { kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
+const OWNER_PERMS = { kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };   // المدير: كل شيء مفتوح
+export function normPerms(p) {
+  const n = (v, d) => (Number.isInteger(v) && v >= -1 ? v : d);
+  const kinds = Array.isArray(p?.kinds) ? p.kinds.filter((k) => k in KINDS) : DEFAULT_PERMS.kinds;
+  return { kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd),
+    limit: n(p?.limit, DEFAULT_PERMS.limit) === 0 ? 1 : n(p?.limit, DEFAULT_PERMS.limit) };
+}
+export const perms = () => (role() === 'owner' ? OWNER_PERMS : normPerms(ledger()?.perms));

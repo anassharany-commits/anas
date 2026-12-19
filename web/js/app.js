@@ -87,6 +87,16 @@ const card = (title, amount, qty) => `
 const empty = (ic, title, body, action = '') => `
   <div class="empty">${icon(ic, 44)}<h3>${title}</h3><p class="muted">${body}</p>${action}</div>`;
 
+/** شريط الإدخال السفلي: قيد جديد وسند استلام (حسب الصلاحية). id فارغ = يُختار العميل في النموذج. */
+const entryBar = (id = '') => {
+  const btns = [
+    can.addKind('qty') && `<button class="btn primary" data-act="newEntry" data-kind="qty" data-id="${esc(id)}">${icon('plus-circle', 20)} قيد جديد</button>`,
+    can.addKind('receipt') && `<button class="btn success" data-act="newEntry" data-kind="receipt" data-id="${esc(id)}">${icon('cash', 20)} سند استلام</button>`,
+  ].filter(Boolean);
+  return btns.length ? `<div class="bottom-bar two">${btns.join('')}</div>` : '';
+};
+const hasEntryBar = () => can.addKind('qty') || can.addKind('receipt');
+
 // ---------------------------------------------------------------- العملاء
 function vClients() {
   if (!data.clients.length) {
@@ -100,10 +110,11 @@ function vClients() {
     actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[ui.sort]}</span></button>
               ${can.manage ? `<button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>` : ''}`,
   }) + `
-  <div class="page">
+  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>
     <div id="clientList"></div>
-  </div>`;
+  </div>
+  ${entryBar()}`;
 }
 
 function renderClientList() {
@@ -162,7 +173,7 @@ function vHome() {
       <img class="home-logo" src="icons/icon-192.png" alt="" width="76" height="76">
       <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''} 👋</p>
       <p class="home-welcome">مرحباً بك في</p>
-      <h1 class="home-title">تطبيق خاص أبو سعد</h1>
+      <h1 class="home-title">تطبيق خاص</h1>
       <p class="home-sub">يوميات وحسابات عملائك في مكان واحد</p>
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>
@@ -193,6 +204,11 @@ function vHome() {
 }
 
 // ---------------------------------------------------------------- صفحة العميل
+/** مجموع اليوم: الكمية و/أو المبالغ المستلمة. */
+function dayTotals(items) {
+  const q = items.reduce((s, e) => s + (Number(e.qty) || 0), 0), m = items.reduce((s, e) => s + (e.amount || 0), 0);
+  return [q ? `الكمية ${num(Math.round(q * 100) / 100)}` : '', m ? money(m) : ''].filter(Boolean).join(' · ') || '—';
+}
 function vClient(id) {
   const c = data.byId.get(id);
   if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
@@ -206,26 +222,29 @@ function vClient(id) {
   for (const e of visible) { if (!days.has(e.date)) days.set(e.date, []); days.get(e.date).push(e); }
 
   const sections = [...days].map(([day, items]) => `
-    <div class="sec-head"><span>${fmtDate(day)}</span><b class="mono">${money(items.reduce((s, e) => s + e.amount, 0))}</b></div>
+    <div class="sec-head"><span>${fmtDate(day)}</span><b class="mono">${dayTotals(items)}</b></div>
     <div class="group">${items.map((e) => `
-      <button class="row" data-act="viewEntry" data-id="${e.id}">
-        <span class="grow"><span class="title">${icon('box', 16, 'muted')} ${num(e.qty)}</span>
+      <button class="row" data-act="viewEntry" data-id="${e.id}">${db.kindOf(e) === 'receipt' ? `
+        <span class="grow"><span class="title">${icon('cash', 16, 'tone-success')} سند استلام</span>
           ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
-        <b class="mono ${e.amount ? 'tone-success' : 'muted'}">${money(e.amount)}</b>
+        <b class="mono tone-success">${money(e.amount)}</b>` : `
+        <span class="grow"><span class="title">${icon('box', 16, 'muted')} قيد</span>
+          ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
+        <b class="mono">${num(e.qty)}</b>`}
       </button>`).join('')}</div>`).join('');
 
   return navBar({
     back: ['#/clients', 'العملاء'], title: c.name,
     actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
   }) + `
-  <div class="page ${can.addEntry ? 'with-bottom' : ''}">
+  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     ${can.manage ? requestBanner(c) : ''}
     <div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>
     ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>` : ''}
     ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
-    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', can.addEntry ? 'سجّل قيداً جديداً من الزر بالأسفل.' : '')}
+    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}
   </div>
-  ${can.addEntry ? `<div class="bottom-bar"><button class="btn primary wide" data-act="newEntry" data-id="${c.id}">${icon('plus-circle', 20)} قيد جديد</button></div>` : ''}`;
+  ${entryBar(c.id)}`;
 }
 
 const seg = (key, opts) => `<div class="seg" role="tablist">${opts.map(([v, l]) =>
@@ -573,14 +592,40 @@ async function loadUsers() {
     usersCache = await cloud.members();
     const list = Object.entries(usersCache).sort(([a], [b]) => a.localeCompare(b));
     if (!$('#userList')) return;
-    $('#userList').innerHTML = list.length ? list.map(([email, r]) => `<button class="row" data-act="editUser" data-id="${esc(email)}">
-        <span class="avatar">${esc(email[0].toUpperCase())}</span><span class="grow"><span class="title" dir="ltr">${esc(email)}</span><span class="muted xs">${esc(roleName(r))}</span></span>${icon('forward', 16, 'chev')}</button>`).join('')
+    $('#userList').innerHTML = list.length ? list.map(([email, u]) => `<button class="row" data-act="editUser" data-id="${esc(email)}">
+        <span class="avatar">${esc(email[0].toUpperCase())}</span><span class="grow"><span class="title" dir="ltr">${esc(email)}</span>
+        <span class="muted xs">${esc(roleName(u.role))}${u.role === 'entry' ? ` · ${esc(permsText(u.perms))}` : ''}</span></span>${icon('forward', 16, 'chev')}</button>`).join('')
       : '<div class="row muted">لم تُضف أي مستخدم بعد.</div>';
   } catch (e) {
     if ($('#userList')) $('#userList').innerHTML = `<div class="row tone-danger">${esc(cloudErrorText(e))}</div>`;
   }
 }
 const cloudErrorText = (e) => (e.code === 'auth' ? 'انتهت جلسة Google — سجّل الخروج ثم الدخول مرة أخرى.' : e.message);
+
+const DAY_OPTS = [[0, 'لا'], [1, 'يوم واحد'], [2, 'يومان'], [3, '3 أيام'], [7, 'أسبوع'], [30, 'شهر'], [-1, 'أي تاريخ']];
+const LIMIT_OPTS = [[1, '1'], [2, '2'], [3, '3'], [5, '5'], [10, '10'], [-1, 'مفتوح']];
+const dayText = (n, word) => (n < 0 ? `أي تاريخ ${word}` : n === 0 ? '' : `${DAY_OPTS.find(([v]) => v === n)?.[1] || `${num(n)} أيام`} ${word}`);
+/** وصف مختصر لصلاحيات الإدخال. */
+function permsText(p) {
+  const kinds = p.kinds.length === 2 ? 'قيود وسندات' : p.kinds.length ? acct.KINDS[p.kinds[0]] + ' فقط' : 'بلا إدخال';
+  const dates = [dayText(p.back, 'قبل'), dayText(p.fwd, 'بعد')].filter(Boolean).join(' و') || 'اليوم فقط';
+  return `${kinds} · ${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
+}
+const permsBox = (p) => `
+  <div class="perm-box" data-perms>
+    <div class="sec-head"><span>صلاحيات الإدخال</span></div>
+    <div class="group">
+      ${Object.entries(acct.KINDS).map(([k, l]) => `<label class="row radio"><input type="checkbox" name="kind" value="${k}" ${p.kinds.includes(k) ? 'checked' : ''}>
+        <span class="grow">${k === 'qty' ? 'قيد جديد (الكمية)' : 'سند استلام (المبلغ)'}</span></label>`).join('')}
+    </div>
+    <div class="sec-head"><span>التاريخ والعدد</span></div>
+    <div class="group">
+      <label class="field"><span>أيام قبل اليوم</span><select name="back">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.back === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>أيام بعد اليوم</span><select name="fwd">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.fwd === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>الحد اليومي للعميل</span><select name="limit">${LIMIT_OPTS.map(([v, l]) => `<option value="${v}" ${p.limit === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div>
+    <p class="foot">اليوم مسموح دائماً. الحد اليومي لكل نوع على حدة (قيود / سندات) للعميل الواحد. أنت كمدير بلا حدود.</p>
+  </div>`;
 
 const roleOptions = (sel) => ['entry', 'viewer', 'reports'].map((r) => `
   <label class="row radio"><input type="radio" name="role" value="${r}" ${r === sel ? 'checked' : ''}>
@@ -595,7 +640,8 @@ function userForm(email = '') {
       ? `<div class="row"><span class="grow">البريد</span><span class="muted" dir="ltr">${esc(email)}</span></div>`
       : `<label class="field"><span>بريد Google</span><input name="email" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" autocapitalize="off"></label>`}</div>
     <div class="sec-head"><span>الصلاحية</span></div>
-    <div class="group">${roleOptions(usersCache[email] || 'entry')}</div>
+    <div class="group">${roleOptions(usersCache[email]?.role || 'entry')}</div>
+    ${permsBox(usersCache[email]?.perms || acct.DEFAULT_PERMS)}
     <p class="err" hidden></p>
     <div class="form-actions">
       <button type="submit" class="btn primary" data-save>${editing ? 'حفظ' : 'إضافة'}</button>
@@ -606,11 +652,17 @@ function userForm(email = '') {
     const f = $('form', w), err = $('.err', w), save = $('[data-save]', w);
     $('[data-close]', w).onclick = close;
     const fail = (m) => { err.textContent = m; err.hidden = false; save.disabled = false; };
-    const run = async (mail, role, msg) => {
+    const run = async (mail, role, msg, perms) => {
       save.disabled = true;
-      try { await cloud.setMember(mail, role); close(); toast(msg, 'ok'); loadUsers(); }
+      try { await cloud.setMember(mail, role, perms); close(); toast(msg, 'ok'); loadUsers(); }
       catch (e) { fail(cloudErrorText(e)); }
     };
+    const box = $('[data-perms]', w);
+    const syncBox = () => { box.hidden = f.role.value !== 'entry'; };
+    syncBox();
+    f.addEventListener('change', (e) => { if (e.target.name === 'role') syncBox(); });
+    const readPerms = () => ({ kinds: [...f.querySelectorAll('input[name=kind]:checked')].map((x) => x.value),
+      back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) });
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
@@ -618,8 +670,11 @@ function userForm(email = '') {
       const role = f.role.value;
       if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
       if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
-      if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحية: ${roleName(role)}\n${acct.ROLE_HINTS[role]}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
-      run(mail, role, editing ? 'حُدّثت الصلاحية' : 'أُضيف المستخدم ✓');
+      const perms = role === 'entry' ? readPerms() : acct.DEFAULT_PERMS;
+      if (role === 'entry' && !perms.kinds.length) return fail('اختر نوعاً واحداً على الأقل: قيد أو سند استلام.');
+      const extra = role === 'entry' ? `\n${permsText(perms)}` : '';
+      if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحية: ${roleName(role)}${extra}\n${acct.ROLE_HINTS[role]}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
+      run(mail, role, editing ? 'حُدّثت الصلاحية' : 'أُضيف المستخدم ✓', perms);
     };
     const rm = $('[data-remove]', w);
     if (rm) rm.onclick = async () => {
@@ -793,13 +848,27 @@ function mountCalendar(box, input, min, max = '9999-12-31') {
 }
 
 /**
- * قيد جديد فقط: القيد بعد حفظه لا يُعدَّل.
- * التاريخ: اليوم، أو أمس أو غداً فقط (مع تنبيه). الكمية أكبر من صفر، والمبلغ صفر أو أكثر بالريال.
+ * إدخال جديد من نوعين، ولا يُعدَّل بعد الحفظ:
+ *  - kind = 'qty'     قيد: التاريخ والكمية والملاحظة (بلا مبلغ).
+ *  - kind = 'receipt' سند استلام: التاريخ والمبلغ والملاحظة (بلا كمية).
+ * client = null: يُختار العميل من قائمة (من صفحة العملاء).
+ * التاريخ: المالك أي يوم، والمستخدم المضاف حسب ما حدده له المالك.
  */
-function entryForm(client) {
+const KIND_UI = {
+  qty: { title: 'قيد جديد', save: 'حفظ القيد', saved: 'حُفظ القيد', unit: 'قيد', one: 'قيد سابق', two: 'قيدان سابقان', many: 'قيود سابقة', ic: 'box' },
+  receipt: { title: 'سند استلام', save: 'حفظ السند', saved: 'حُفظ سند الاستلام', unit: 'سند', one: 'سند سابق', two: 'سندان سابقان', many: 'سندات سابقة', ic: 'cash' },
+};
+function entryForm(client, kind = 'qty') {
+  const K = KIND_UI[kind];
+  if (!can.addKind(kind)) { toast('ليست لديك صلاحية لهذا الإدخال', 'bad'); return; }
   const { min, max, now } = db.entryDateRange();
+  const limit = db.dailyLimit();
+  const clients = [...data.clients].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  if (!client && !clients.length) { toast('لا يوجد عملاء بعد', 'bad'); return; }
   sheet(`<form class="form" novalidate>
-    <div class="sheet-nav center-title"><b>قيد جديد — ${esc(client.name)}</b></div>
+    <div class="sheet-nav center-title"><b>${K.title}${client ? ` — ${esc(client.name)}` : ''}</b></div>
+    ${client ? '' : `<div class="group"><label class="field"><span>العميل <b class="tone-danger">*</b></span><select name="client">
+      <option value="">اختر العميل…</option>${clients.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label></div>`}
     <div class="group">
       <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(now)}</b></button>
       <div class="cal" data-cal hidden></div>
@@ -808,16 +877,16 @@ function entryForm(client) {
     <div class="day-note" data-date-note hidden></div>
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
-    <div class="group">
-      <label class="field"><span>الكمية <b class="tone-danger">*</b></span><input name="qty" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>
-      <label class="field"><span>المبلغ المستلم (ريال)</span><input name="amount" inputmode="decimal" placeholder="0" autocomplete="off"></label>
+    <div class="group">${kind === 'qty'
+      ? `<label class="field"><span>الكمية <b class="tone-danger">*</b></span><input name="value" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>`
+      : `<label class="field"><span>المبلغ المستلم (ريال) <b class="tone-danger">*</b></span><input name="value" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label>`}
     </div>
     <div class="sec-head"><span>ملاحظات</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل القيد، ويمكن حذفه فقط. التاريخ: أمس أو اليوم أو غداً. الحد ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.</p>
+    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل ${K.unit === 'قيد' ? 'القيد' : 'السند'}، ويمكن حذفه فقط. التاريخ المسموح: ${esc(db.dateRuleText())}.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.` : ''}</p>
     <p class="err" hidden></p>
     <div class="form-actions">
-      <button type="submit" class="btn primary" data-save>حفظ القيد</button>
+      <button type="submit" class="btn primary" data-save>${K.save}</button>
       <button type="button" class="btn" data-close>إلغاء</button>
     </div></form>`, (w, close) => {
     const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), dateNote = $('[data-date-note]', w), save = $('[data-save]', w);
@@ -825,71 +894,78 @@ function entryForm(client) {
     const cal = $('[data-cal]', w);
     mountCalendar(cal, f.date, min, max);
     $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
-    // تنبيه التاريخ إذا لم يكن اليوم
+    const clientId = () => client?.id || f.client?.value || '';
+    // تنبيه إذا لم يكن التاريخ اليوم
     const refreshDate = () => {
       const v = f.date.value, other = v !== now;
+      const days = Math.round((new Date(v) - new Date(now)) / 864e5);
+      const nd = (n) => (n === 2 ? 'يومين' : n <= 10 ? `${num(n)} أيام` : `${num(n)} يوماً`);
+      const rel = days === -1 ? 'أمس' : days === 1 ? 'غداً' : days < 0 ? `قبل ${nd(-days)}` : `بعد ${nd(days)}`;
       dateNote.hidden = !other;
-      dateNote.innerHTML = !other ? '' : `${icon('alert', 18)}<span><b>تنبيه:</b> تاريخ القيد ${v < now ? '<b>أمس</b>' : '<b>غداً</b>'} (${esc(fmtDate(v))})، وليس اليوم. تأكد من التاريخ قبل الحفظ.</span>`;
+      dateNote.innerHTML = !other ? '' : `${icon('alert', 18)}<span><b>تنبيه:</b> التاريخ <b>${rel}</b> (${esc(fmtDate(v))})، وليس اليوم. تأكد من التاريخ قبل الحفظ.</span>`;
     };
-    // تنبيه من القيد الثاني في نفس اليوم، ومنع بعد الحد اليومي.
-    const sameDay = () => data.entries.filter((e) => e.clientId === client.id && e.date === f.date.value);
+    // تنبيه من الإدخال الثاني من نفس النوع في نفس اليوم، ومنع بعد الحد اليومي.
+    const sameDay = () => data.entries.filter((e) => e.clientId === clientId() && e.date === f.date.value && db.kindOf(e) === kind);
     const refreshDay = () => {
-      const n = sameDay().length, full = n >= db.DAILY_LIMIT;
-      const prev = n === 1 ? 'يوجد قيد سابق' : n === 2 ? 'يوجد قيدان سابقان' : `يوجد ${num(n)} قيود سابقة`;
+      const n = clientId() ? sameDay().length : 0, full = n >= limit;
+      const prev = n === 1 ? `يوجد ${K.one}` : n === 2 ? `يوجد ${K.two}` : `يوجد ${num(n)} ${K.many}`;
       note.hidden = !n;
       note.className = `day-note ${full ? 'full' : ''}`;
       note.innerHTML = !n ? '' : full
-        ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(db.DAILY_LIMIT)} قيود لهذا العميل في ${esc(fmtDate(f.date.value))}. اختر يوماً آخر.</span>`
-        : `${icon('alert', 18)}<span><b>تنبيه:</b> ${prev} لهذا العميل في نفس اليوم. هذا القيد رقم ${num(n + 1)} من ${num(db.DAILY_LIMIT)}.</span>`;
+        ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} لهذا العميل في ${esc(fmtDate(f.date.value))}. اختر يوماً آخر.</span>`
+        : `${icon('alert', 18)}<span><b>تنبيه:</b> ${prev} لهذا العميل في نفس اليوم. هذا رقم ${num(n + 1)}${Number.isFinite(limit) ? ` من ${num(limit)}` : ''}.</span>`;
       save.disabled = full;
     };
     refreshDate(); refreshDay();
     f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDate(); refreshDay(); });
-    setTimeout(() => f.qty.focus(), 300);
+    if (f.client) f.client.addEventListener('change', () => { err.hidden = true; refreshDay(); });
+    setTimeout(() => (f.client || f.value).focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
-      const qty = f.qty.value.trim() ? parseNumber(f.qty.value) : null;
-      const amount = parseNumber(f.amount.value), note = f.note.value.trim();
+      const value = f.value.value.trim() ? parseNumber(f.value.value) : null, note = f.note.value.trim();
+      if (!clientId()) return fail('اختر العميل.', f.client);
       if (!f.date.value) return fail('اختر التاريخ');
-      if (f.date.value < min || f.date.value > max) { f.date.value = now; refreshDate(); refreshDay(); return fail('تاريخ القيد يكون اليوم، أو أمس أو غداً فقط.'); }
-      if (!f.qty.value.trim()) return fail('أدخل الكمية (أكبر من صفر).', f.qty);
-      if (qty == null || !Number.isFinite(qty) || qty <= 0) return fail('الكمية يجب أن تكون أكبر من صفر.', f.qty);
-      if (amount == null || !Number.isFinite(amount) || amount < 0) return fail('المبلغ يجب أن يكون صفراً أو أكثر.', f.amount);
-      if (sameDay().length >= db.DAILY_LIMIT) { refreshDay(); return fail(`لا يمكن إضافة أكثر من ${num(db.DAILY_LIMIT)} قيود للعميل في اليوم.`); }
+      if (f.date.value < min || f.date.value > max) { f.date.value = now; refreshDate(); refreshDay(); return fail(`التاريخ المسموح لك: ${db.dateRuleText()}.`); }
+      const label = kind === 'qty' ? 'الكمية' : 'المبلغ';
+      if (!f.value.value.trim()) return fail(`أدخل ${label} (أكبر من صفر).`, f.value);
+      if (value == null || !Number.isFinite(value) || value <= 0) return fail(kind === 'qty' ? 'الكمية يجب أن تكون أكبر من صفر.' : 'المبلغ يجب أن يكون أكبر من صفر.', f.value);
+      if (sameDay().length >= limit) { refreshDay(); return fail(`لا يمكن إضافة أكثر من ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.`); }
       save.disabled = true;
-      try { await db.addEntry({ clientId: client.id, date: f.date.value, qty, amount, note, by: acct.current()?.email || '' }); }
-      catch (ex) { save.disabled = false; return fail(ex.message); }
+      try {
+        await db.addEntry({ clientId: clientId(), kind, date: f.date.value, ...(kind === 'qty' ? { qty: value } : { amount: value }), note, by: acct.current()?.email || '' });
+      } catch (ex) { save.disabled = false; return fail(ex.message); }
       close();
-      toast('حُفظ القيد', 'ok');
+      toast(K.saved, 'ok');
     };
   });
 }
 /** عرض القيد (للقراءة فقط) مع خيار الحذف النهائي. */
 function entryView(client, entry) {
+  const receipt = db.kindOf(entry) === 'receipt', what = receipt ? 'السند' : 'القيد';
   sheet(`<div class="form">
-    <div class="sheet-nav"><span></span><b>تفاصيل القيد</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
+    <div class="sheet-nav"><span></span><b>${receipt ? 'سند استلام' : 'تفاصيل القيد'}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
     <div class="group">
       <div class="row"><span class="grow">العميل</span><span class="muted">${esc(client?.name || '—')}</span></div>
       <div class="row"><span class="grow">التاريخ</span><span class="muted">${fmtDate(entry.date)}</span></div>
-      <div class="row"><span class="grow">الكمية</span><b class="mono">${num(entry.qty)}</b></div>
-      <div class="row"><span class="grow">المبلغ المستلم</span><b class="mono">${money(entry.amount)}</b></div>
+      ${receipt ? `<div class="row"><span class="grow">المبلغ المستلم</span><b class="mono tone-success">${money(entry.amount)}</b></div>`
+    : `<div class="row"><span class="grow">الكمية</span><b class="mono">${num(entry.qty)}</b></div>`}
       ${entry.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(entry.note)}</span></span></div>` : ''}
       <div class="row"><span class="grow">وقت التسجيل</span><span class="muted xs">${fmtDateTime(entry.createdAt)}</span></div>
       ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
-    <p class="foot">${icon('lock', 14)} القيد مقفل ولا يمكن تعديله.</p>
-    ${can.manage ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف القيد نهائياً</span></button></div>` : ''}
+    <p class="foot">${icon('lock', 14)} ${what} مقفل ولا يمكن تعديله.</p>
+    ${can.manage ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف ${what} نهائياً</span></button></div>` : ''}
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
     if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
-      const ok = await confirmBox('حذف القيد نهائياً؟',
-        `⚠️ لا يمكن استعادة هذا القيد بعد حذفه.\n${fmtDate(entry.date)} · الكمية ${num(entry.qty)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
+      const ok = await confirmBox(`حذف ${what} نهائياً؟`,
+        `⚠️ لا يمكن استعادة ${receipt ? 'هذا السند' : 'هذا القيد'} بعد حذفه.\n${fmtDate(entry.date)} · ${receipt ? `المبلغ ${money(entry.amount)}` : `الكمية ${num(entry.qty)}`}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
       if (!ok) return;
       await db.deleteEntry(entry);
       close();
-      toast('حُذف القيد نهائياً');
+      toast(`حُذف ${what} نهائياً`);
     };
   });
 }
@@ -1020,7 +1096,7 @@ const actions = {
     label: `${ui.sort === v ? '✓ ' : ''}${l}`, run: () => { ui.sort = v; render(); },
   }))),
   seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); },
-  newEntry: (el) => entryForm(data.byId.get(el.dataset.id)),
+  newEntry: (el) => entryForm(el.dataset.id ? data.byId.get(el.dataset.id) : null, el.dataset.kind || 'qty'),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(data.byId.get(e.clientId), e); },
   clientMenu: (el) => {
     const c = data.byId.get(el.dataset.id);

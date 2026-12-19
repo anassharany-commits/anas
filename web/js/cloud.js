@@ -202,10 +202,12 @@ async function ensureOwnLedger() {
 async function checkMembership() {
   const l = acct.ledger();
   const doc = docData(await call(`/ledgers/${l.id}`).catch((e) => { if (e.code === 'PERMISSION_DENIED') return null; throw e; }));
-  const role = doc?.members?.[acct.current().email];
+  const email = acct.current().email;
+  const role = doc?.members?.[email];
   if (!role) throw new CloudError(403, 'أُلغيت صلاحيتك على هذا الدفتر.', 'revoked');
-  if (role !== l.role || doc.ownerName !== l.ownerName) {
-    acct.setLedger({ ...l, role, ownerName: doc.ownerName || l.ownerName });
+  const perms = acct.normPerms(doc.perms?.[email]);
+  if (role !== l.role || doc.ownerName !== l.ownerName || JSON.stringify(perms) !== JSON.stringify(l.perms)) {
+    acct.setLedger({ ...l, role, perms, ownerName: doc.ownerName || l.ownerName });
     onRoleChange?.();
   }
 }
@@ -249,13 +251,15 @@ export function start({ revoked, roleChanged } = {}) {
 }
 
 // ---------------------------------------------------------------- المستخدمون (للمالك)
+/** {بريد: {role, perms}} */
 export async function members() {
   await idToken();
-  return docData(await call(`/ledgers/${uid()}`))?.members || {};
+  const d = docData(await call(`/ledgers/${uid()}`)) || {};
+  return Object.fromEntries(Object.entries(d.members || {}).map(([e, role]) => [e, { role, perms: acct.normPerms(d.perms?.[e]) }]));
 }
 
-/** إضافة مستخدم أو تغيير صلاحيته (role)، أو إزالته (role = null). */
-export async function setMember(email, role) {
+/** إضافة مستخدم أو تغيير صلاحيته (role) وصلاحيات الإدخال (perms)، أو إزالته (role = null). */
+export async function setMember(email, role, perms) {
   email = norm(email);
   if (!validEmail(email)) throw new Error('البريد الإلكتروني غير صحيح.');
   const me = acct.current();
@@ -267,8 +271,10 @@ export async function setMember(email, role) {
   const L = uid();
   const info = { role, ownerName: me.name, ownerEmail: me.email };
   await commit([
-    { update: { name: `${DOCS}/ledgers/${L}`, fields: encFields({ members: role ? { [email]: role } : {} }) },
-      updateMask: { fieldPaths: [fieldPath('members', email)] } },
+    { update: { name: `${DOCS}/ledgers/${L}`, fields: encFields({
+      members: role ? { [email]: role } : {},
+      perms: role ? { [email]: acct.normPerms(perms) } : {},
+    }) }, updateMask: { fieldPaths: [fieldPath('members', email), fieldPath('perms', email)] } },
     { update: { name: `${DOCS}/access/${email}`, fields: encFields({ ledgers: role ? { [L]: info } : {} }) },
       updateMask: { fieldPaths: [fieldPath('ledgers', L)] } },
   ]);

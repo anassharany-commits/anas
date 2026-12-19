@@ -253,3 +253,8 @@ body.home-mode .tabbar { display: none; }
 .row.radio input { accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
 body[data-role="entry"] .tabbar a[data-tab="reports"],
 body[data-role="reports"] .tabbar a[data-tab="clients"] { display: none; }
+/* زرّا الإدخال: قيد جديد وسند استلام */
+.bottom-bar.two { display: flex; gap: 10px; justify-content: center; }
+.bottom-bar.two .btn { flex: 1; max-width: 340px; margin: 0; justify-content: center; }
+.btn.success { background: var(--success); color: #fff; font-weight: 600; }
+.perm-box[hidden] { display: none; }
