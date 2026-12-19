@@ -356,3 +356,33 @@ export async function inboxDelete(id) {
   const me = norm(acct.current()?.email);
   await call(`/inbox/${encodeURIComponent(me)}/items/${encodeURIComponent(id)}`, null, 'DELETE');
 }
+
+// ---- بعد حذف الحساب من الجهاز: استعادة بيانات السحابة أو البدء من جديد ----
+/** هل في دفتري على السحابة عملاء (غير محذوفين)؟ */
+export async function ownHasData() {
+  if (!configured() || !navigator.onLine) return false;
+  await ensureLinked();
+  const j = await call(`/ledgers/${uid()}/clients?pageSize=200&mask.fieldPaths=removed`);
+  return (j?.documents || []).some((d) => !d.fields?.removed?.booleanValue);
+}
+/** البدء من جديد: كل عملاء دفتري وقيوده على السحابة تُعلَّم محذوفة (فتُحذف من أجهزة المستخدمين المضافين أيضاً). */
+export async function resetOwnLedger() {
+  await ensureLinked();
+  const L = uid();
+  const names = async (col) => {
+    const out = [];
+    let token = '';
+    do {
+      const j = await call(`/ledgers/${L}/${col}?pageSize=300&mask.fieldPaths=removed${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
+      for (const d of j?.documents || []) if (!d.fields?.removed?.booleanValue) out.push(d.name.split('/').pop());
+      token = j?.nextPageToken || '';
+    } while (token);
+    return out;
+  };
+  for (const col of ['entries', 'clients']) {
+    const ids = await names(col);
+    for (let i = 0; i < ids.length; i += 400) await commit(ids.slice(i, i + 400).map((id) => toWrite(L, { col, id })));
+  }
+  const dels = await names('deleted');
+  for (let i = 0; i < dels.length; i += 400) await commit(dels.slice(i, i + 400).map((id) => ({ delete: `${DOCS}/ledgers/${L}/deleted/${id}` })));
+}

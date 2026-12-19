@@ -169,6 +169,8 @@ export async function restoreFromCloud(file, mode = 'replace') {
   return restoreJson(await drive.download(file.id), mode);
 }
 export const cloudJson = (id) => drive.download(id);
+/** لا يُقترح استعادة نسخة Drive (اختار المستخدم الاستعادة من السحابة أو البدء من جديد). */
+export function skipRestoreOffer() { set(K.offered, '1'); }
 
 /** mode: replace = استبدال كل البيانات · merge = دمج وإضافة الجديد فقط (يعيد الأعداد). */
 export async function restoreJson(json, mode = 'replace') {

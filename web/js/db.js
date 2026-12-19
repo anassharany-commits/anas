@@ -13,6 +13,13 @@ const listeners = new Set();
 export const onChange = (fn) => listeners.add(fn);
 const notify = (remote = false) => listeners.forEach((fn) => fn(remote));
 
+/** يغلق قاعدة البيانات (قبل حذفها عند حذف الحساب). */
+export async function close() {
+  if (!dbPromise) return;
+  try { (await dbPromise).close(); } catch { /* */ }
+  dbPromise = null;
+}
+
 function open() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {

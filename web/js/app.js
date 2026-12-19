@@ -497,6 +497,7 @@ function vSettings() {
       <div class="row">${icon('google', 20)}<span class="grow">${esc(acct.current()?.name || 'حساب Google')}<span class="muted xs" dir="ltr">${esc(acct.current()?.email)}</span></span></div>
       ${auth.linked ? '' : `<button class="row link" data-act="signIn">${icon('cloud-upload', 18)}<span class="grow">السماح بالنسخ الاحتياطي على Google Drive</span></button>`}
       <button class="row danger" data-act="logout">${icon('logout', 18)}<span class="grow">تسجيل الخروج</span></button>
+      <button class="row danger" data-act="deleteAccount">${icon('trash', 18)}<span class="grow">حذف الحساب من هذا الجهاز<span class="muted xs">تبقى نسخك في Drive والسحابة للاستعادة لاحقاً</span></span></button>
     </div>
     <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك. بعد تسجيل الخروج تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك.</p>
     ${ledgersSection()}
@@ -1245,6 +1246,82 @@ async function shareOrDownload(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+/** حذف الحساب من هذا الجهاز: تُمسح بياناته محلياً، وتبقى نسخه في Google Drive والسحابة. */
+async function deleteAccountFlow() {
+  const me = acct.current();
+  const unsaved = sync.state.unsaved || (await cloud.pending().catch(() => 0)) > 0;
+  if (!(await confirmBox('حذف الحساب من هذا الجهاز؟',
+    `سيُحذف من هذا الجهاز: كل العملاء والقيود والسندات والنسخ المحلية ورمز PIN، ثم يُسجَّل خروجك.\n\nتبقى نسخك في Google Drive والسحابة. عند الدخول مرة أخرى بنفس الحساب تختار: استعادة البيانات أو البدء من جديد.${unsaved ? '\n\n⚠️ توجد تعديلات لم تُرفع بعد، وستضيع. اضغط «إلغاء» ثم «مزامنة الآن» و«نسخ احتياطي الآن» أولاً.' : ''}`, 'متابعة', true))) return;
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>تأكيد الحذف</b></div>
+    <p class="foot" style="margin-top:0">الحساب: <span dir="ltr">${esc(me?.email)}</span><br>اكتب كلمة <b>حذف</b> للتأكيد.</p>
+    <div class="group"><label class="field"><span>التأكيد</span><input name="word" autocomplete="off" placeholder="حذف"></label></div>
+    <p class="err" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn danger" data-save disabled>حذف من الجهاز</button>
+      <button type="button" class="btn" data-close>إلغاء</button>
+    </div>
+  </form>`, (w, close) => {
+    const f = $('form', w), save = $('[data-save]', w), err = $('.err', w);
+    $('[data-close]', w).onclick = close;
+    f.word.oninput = () => { save.disabled = f.word.value.trim() !== 'حذف'; err.hidden = true; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (f.word.value.trim() !== 'حذف') return;
+      save.disabled = true;
+      try { await wipeLocal(me); }
+      catch (x) { err.textContent = 'تعذّر الحذف: ' + (x.message || x); err.hidden = false; save.disabled = false; return; }
+      sessionStorage.clear();
+      sessionStorage.setItem('accountDeleted', '1');
+      location.hash = '#/';
+      location.reload();
+    };
+    setTimeout(() => f.word.focus(), 300);
+  });
+}
+/**
+ * جهاز فارغ (أول دخول، أو بعد «حذف الحساب») وفي السحابة بيانات لهذا الحساب:
+ * يختار المستخدم استعادتها أو البدء من جديد. يُسأل مرة واحدة.
+ */
+async function startChoice() {
+  if (!cloud.configured() || !navigator.onLine || localStorage.getItem(acct.key('cloud.decided'))) return;
+  if ((await db.allClients()).length) { localStorage.setItem(acct.key('cloud.decided'), '1'); return; }
+  let has = false;
+  try { has = await cloud.ownHasData(); } catch { return; }   // نسأل في فتح قادم
+  if (!has) { localStorage.setItem(acct.key('cloud.decided'), '1'); return; }
+  const choice = await new Promise((resolve) => {
+    sheet(`<div class="dialog"><h3>مرحباً بعودتك 👋</h3>
+      <p class="muted">وُجدت بيانات محفوظة لحسابك في السحابة. ماذا تريد؟</p>
+      <button class="btn primary wide" data-r="restore">استعادة بياناتي</button>
+      <button class="btn danger wide" data-r="fresh">البدء من جديد</button></div>`, (w, close) => {
+      w.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { close(); resolve(b.dataset.r); });
+    });
+  });
+  if (choice === 'fresh') {
+    if (!(await confirmBox('البدء من جديد؟', 'تُحذف بياناتك القديمة من السحابة ومن أجهزة المستخدمين المضافين، ويبدأ الدفتر فارغاً. تبقى نسخ Google Drive القديمة، ويمكنك استعادتها لاحقاً من «استعادة من نسخة احتياطية».', 'البدء من جديد', true))) return startChoice();
+    try { await cloud.resetOwnLedger(); toast('بدأت بدفتر جديد فارغ', 'ok'); }
+    catch (e) { toast('تعذّر البدء من جديد: ' + e.message, 'bad'); return; }
+  } else toast('جارٍ استعادة بياناتك…');
+  sync.skipRestoreOffer();
+  localStorage.setItem(acct.key('cloud.decided'), '1');
+}
+
+/** يمسح قواعد بيانات الحساب ومفاتيحه على هذا الجهاز (دون المساس بحسابات أخرى على نفس الجهاز). */
+async function wipeLocal(me) {
+  const uid = me.uid, prefix = acct.prefix();
+  acct.setLedger(null);
+  const own = prefix ? `daily-ledger-${uid}` : 'daily-ledger';
+  const names = (await indexedDB.databases?.().catch(() => []) || []).map((d) => d.name)
+    .filter((n) => n === own || n.startsWith(`daily-ledger-${uid}-shared-`));
+  if (!names.includes(own)) names.push(own);
+  await db.close();
+  await Promise.all(names.map((n) => new Promise((res) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = r.onerror = r.onblocked = () => res(); })));
+  for (const k of Object.keys(localStorage)) {
+    if (prefix ? k.startsWith(prefix) : !k.startsWith('u.') && !k.startsWith('acct.')) localStorage.removeItem(k);
+  }
+  acct.signOut();
+}
+
 /** اختيار طريقة الاستعادة: merge | replace | remove (للوارد) | null. */
 function restoreMode(extra = []) {
   return new Promise((resolve) => {
@@ -1352,6 +1429,7 @@ const actions = {
     location.hash = '#/';
     location.reload();
   },
+  deleteAccount: () => deleteAccountFlow(),
   exportJson: async () => {
     const snap = await db.makeSnapshot();
     shareOrDownload(`ANAS-backup-${today()}.json`, JSON.stringify(snap), 'application/json');
@@ -1417,6 +1495,7 @@ function vAuth(error = '') {
     <img class="auth-logo" src="icons/icon-192.png" alt="" width="84" height="84">
     <h1>ANAS</h1>
     <p class="muted">يوميات وحسابات العملاء</p>
+    ${sessionStorage.getItem('accountDeleted') ? `<div class="note" style="text-align:start">${icon('trash', 20)}<div class="sm">حُذف حسابك من هذا الجهاز. نسخك باقية في Google Drive والسحابة، وعند دخولك مرة أخرى تختار الاستعادة أو البدء من جديد.</div></div>` : ''}
     <button class="btn google wide" data-google><svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.1-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg><span>تسجيل الدخول بحساب Google</span></button>
     <p class="err" ${error ? '' : 'hidden'}>${esc(error)}</p>
     <div class="auth-info">
@@ -1476,6 +1555,7 @@ async function boot() {
     sync.subscribe(updateSyncBadges);
   }
   cloud.subscribe(updateSyncBadges);
+  if (!shared()) await startChoice();
   cloud.start({
     revoked: (msg) => { acct.setLedger(null); toast(msg, 'bad'); setTimeout(() => { location.hash = '#/'; location.reload(); }, 2500); },
     roleChanged: () => render(),
