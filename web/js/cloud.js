@@ -56,8 +56,32 @@ export async function linkGoogle(accessToken) {
     body: JSON.stringify({ postBody: `access_token=${accessToken}&providerId=google.com`, requestUri: location.origin, returnSecureToken: true }),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new CloudError(r.status, 'Firebase: ' + (j.error?.message || r.status), 'auth');
+  if (!r.ok) {
+    const m = String(j.error?.message || r.status);
+    const err = new CloudError(r.status, linkErrorText(m), /INVALID_IDP|TOKEN_EXPIRED|INVALID_ID_TOKEN/.test(m) ? 'auth' : 'setup');
+    lsSet('fb.linkError', err.message);
+    throw err;
+  }
+  lsSet('fb.linkError', null);
   saveTokens(j.idToken, j.refreshToken, j.expiresIn, j.localId);
+}
+/** ترجمة أخطاء ربط Firebase إلى ما يجب إصلاحه. */
+function linkErrorText(m) {
+  if (/API key not valid|API_KEY_INVALID/i.test(m)) return 'مفتاح Firebase (Web API Key) في التطبيق غير صحيح.';
+  if (/CONFIGURATION_NOT_FOUND/.test(m)) return 'خدمة Authentication غير مفعّلة في Firebase.';
+  if (/OPERATION_NOT_ALLOWED/.test(m)) return 'الدخول بـ Google غير مفعّل في Firebase ← Authentication ← Sign-in method.';
+  if (/blocked|referer|PERMISSION_DENIED/i.test(m)) return 'مفتاح Firebase مقيّد ولا يسمح بهذا الموقع أو بخدمة Identity Toolkit.';
+  if (/INVALID_IDP|TOKEN_EXPIRED|INVALID_ID_TOKEN/.test(m)) return 'انتهت جلسة Google — سجّل الخروج ثم الدخول مرة أخرى.';
+  return 'تعذّر الربط مع Firebase: ' + m;
+}
+export const linkError = () => lsGet('fb.linkError');
+/** يتأكد من وجود جلسة Firebase، ويحاول الربط فوراً إن أمكن. يرمي خطأً واضحاً عند الفشل. */
+export async function ensureLinked() {
+  if (!configured()) throw new CloudError(0, 'إعداد Firebase غير مكتمل في التطبيق.', 'setup');
+  if (uid() && lsGet('fb.refresh')) return;
+  if (!auth.token) throw new CloudError(401, linkError() || 'سجّل الخروج ثم الدخول مرة أخرى لتفعيل الإرسال.', 'auth');
+  try { await linkGoogle(auth.token); }
+  catch (e) { if (e instanceof CloudError) throw e; throw new CloudError(0, 'لا يوجد اتصال بالإنترنت.', 'offline'); }
 }
 function saveTokens(id, refresh, expiresIn, user) {
   lsSet('fb.id', id); lsSet('fb.refresh', refresh);

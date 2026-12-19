@@ -739,7 +739,7 @@ async function loadInbox() {
   const box = $('#inboxList');
   if (!box) return;
   if (!navigator.onLine) { box.innerHTML = '<div class="row muted">لا يوجد اتصال بالإنترنت.</div>'; return; }
-  if (!cloud.uid()) { box.innerHTML = '<div class="row muted">سجّل الخروج ثم الدخول مرة أخرى لتفعيل الاستلام.</div>'; return; }
+  try { await cloud.ensureLinked(); } catch (e) { box.innerHTML = `<div class="row tone-danger">${esc(e.message)}</div>`; return; }
   try {
     const list = await cloud.inbox();
     if (!$('#inboxList')) return;
@@ -755,8 +755,7 @@ async function loadInbox() {
 
 /** إرسال نسخة من عملاء محددين (بقيودهم فقط) إلى حساب Google آخر. */
 async function sendForm() {
-  if (!cloud.configured()) return toast('الإرسال يحتاج إعداد Firebase أولاً.', 'bad');
-  if (!cloud.uid()) return toast('سجّل الخروج ثم الدخول مرة أخرى لتفعيل الإرسال.', 'bad');
+  try { await cloud.ensureLinked(); } catch (e) { return toast(e.message, 'bad'); }
   const clients = (await db.allClients()).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   if (!clients.length) return toast('لا يوجد عملاء لإرسالهم.', 'bad');
   const counts = new Map(clients.map((c) => [c.id, 0]));

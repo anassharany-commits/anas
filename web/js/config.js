@@ -4,6 +4,6 @@
 // مفتاح Firebase ليس سرّاً أيضاً: الحماية تأتي من قواعد Firestore (firestore.rules).
 export const CONFIG = {
   googleClientId: 'YOUR_WEB_CLIENT_ID.apps.googleusercontent.com',
-  firebaseApiKey: 'AIzaCv49He5Q6b7tsJGOrn2aiDtHdalVJKAiiMn',
+  firebaseApiKey: 'AIzaSyDcwduHbv-rEdIUD2tUBjR10UdFF6bre6c',
   firebaseProjectId: 'anas-517923',
 };
