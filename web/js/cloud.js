@@ -251,6 +251,7 @@ export async function syncNow() {
     if (acct.ledger()) await checkMembership(); else await ensureOwnLedger();
     await push(L);
     await pull(L);
+    if (!acct.ledger() && await db.ensureNumbers()) await push(L);   // ترقيم ما وصل من المستخدمين المضافين
     lsSet('cloud.last', Date.now());
     setState('ok');
   } catch (e) {
@@ -334,14 +335,22 @@ export async function sendBackup(email, json, counts) {
 export async function inbox() {
   await idToken();
   const me = norm(acct.current()?.email);
-  const j = await call(`/inbox/${encodeURIComponent(me)}/items?pageSize=50&mask.fieldPaths=fromEmail&mask.fieldPaths=fromName&mask.fieldPaths=sentAt&mask.fieldPaths=clients&mask.fieldPaths=entries`);
+  const j = await call(`/inbox/${encodeURIComponent(me)}/items?pageSize=50&mask.fieldPaths=fromEmail&mask.fieldPaths=fromName&mask.fieldPaths=sentAt&mask.fieldPaths=clients&mask.fieldPaths=entries&mask.fieldPaths=usedAt&mask.fieldPaths=mode&mask.fieldPaths=report`);
   return (j?.documents || []).map(docData).sort((a, b) => b.sentAt - a.sentAt);
 }
 export async function inboxData(id) {
   const me = norm(acct.current()?.email);
   const d = docData(await call(`/inbox/${encodeURIComponent(me)}/items/${encodeURIComponent(id)}`));
+  if (d?.usedAt) throw new CloudError(409, 'هذه النسخة استُخدمت من قبل، ولا يمكن استخدامها مرة أخرى.');
   if (!d?.data) throw new CloudError(404, 'لم تعد هذه النسخة موجودة.');
   return d.data;
+}
+/** بعد استخدام النسخة: تُحذف بياناتها وتبقى سجلاً مع تقرير بما أُضيف. لا يمكن استخدامها مرة أخرى. */
+export async function inboxMarkUsed(id, mode, report) {
+  const me = norm(acct.current()?.email);
+  const mask = ['usedAt', 'mode', 'report', 'data'].map((f) => `updateMask.fieldPaths=${f}`).join('&');
+  await call(`/inbox/${encodeURIComponent(me)}/items/${encodeURIComponent(id)}?${mask}&currentDocument.exists=true`,
+    { fields: encFields({ usedAt: Date.now(), mode, report }) }, 'PATCH');
 }
 export async function inboxDelete(id) {
   const me = norm(acct.current()?.email);

@@ -263,3 +263,12 @@ body.no-clients .tabbar a[data-tab="clients"] { display: none; }
 .value-row [data-remove] { flex: none; color: var(--danger); padding: 4px; }
 .btn.add-value { width: 100%; margin-top: 10px; background: var(--card); color: var(--accent); font-weight: 600; justify-content: center; }
 .btn.add-value:disabled { opacity: .45; }
+
+/* الرقم التسلسلي للقيد/السند */
+.entry-no { font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; margin-inline-start: 4px; }
+
+/* سجل النسخ المستخدمة وتقرير الإضافة */
+.inbox-used { margin-bottom: 12px; }
+.badge-used { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: color-mix(in srgb, var(--success, #30d158) 18%, transparent); color: var(--success, #30d158); white-space: nowrap; }
+.tag-new { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); vertical-align: middle; }
+.report-row .title { font-size: 15px; }

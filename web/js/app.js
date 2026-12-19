@@ -233,10 +233,10 @@ function vClient(id) {
     <div class="sec-head"><span>${fmtDate(day)}</span><b class="mono">${dayTotals(items)}</b></div>
     <div class="group">${items.map((e) => `
       <button class="row" data-act="viewEntry" data-id="${e.id}">${db.kindOf(e) === 'receipt' ? `
-        <span class="grow"><span class="title">${icon('cash', 16, 'tone-success')} سند استلام</span>
+        <span class="grow"><span class="title">${icon('cash', 16, 'tone-success')} سند استلام${noTag(e)}</span>
           ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
         <b class="mono tone-success">${money(e.amount)}</b>` : `
-        <span class="grow"><span class="title">${icon('box', 16, 'muted')} قيد</span>
+        <span class="grow"><span class="title">${icon('box', 16, 'muted')} قيد${noTag(e)}</span>
           ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
         <b class="mono">${num(e.qty)}</b>`}
       </button>`).join('')}</div>`).join('');
@@ -282,6 +282,8 @@ function deletedIn(scope, from, to) {
     .filter((d) => { const at = ymdOf(new Date(d.deletedAt)); return (d.date >= from && d.date < to) || (at >= from && at < to); })
     .sort((a, b) => b.deletedAt - a.deletedAt);
 }
+/** الرقم التسلسلي للقيد أو السند. */
+const noTag = (e) => (e.no ? ` <span class="entry-no">#${num(e.no)}</span>` : '');
 const deletedName = (d) => data.byId.get(d.clientId)?.name || d.clientName || '—';
 
 function deletedSection(dels, scope) {
@@ -289,7 +291,7 @@ function deletedSection(dels, scope) {
   const total = dels.reduce((s, d) => s + d.amount, 0);
   return `<div class="sec-head"><span>${icon('trash', 14)} قيود محذوفة (${num(dels.length)})</span><b class="mono tone-danger">${money(total)}</b></div>
     <div class="group">${dels.map((d) => `<div class="row deleted">
-      <span class="grow"><span class="title">${scope ? '' : `${esc(deletedName(d))} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}</span>
+      <span class="grow"><span class="title">${d.no ? `#${num(d.no)} · ` : ''}${scope ? '' : `${esc(deletedName(d))} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}</span>
         <span class="muted xs">حُذف ${fmtDateTime(d.deletedAt)}${d.reason === 'client' ? ' (مع حذف العميل)' : ''}${d.note ? ` · ${esc(d.note)}` : ''}</span></span>
       <b class="mono">${money(d.amount)}</b></div>`).join('')}</div>
     <p class="foot">القيود المحذوفة لا تدخل في الإجماليات أعلاه، وتظهر هنا للمراجعة فقط.</p>`;
@@ -368,8 +370,8 @@ function vReports(fixedId) {
         <b class="mono">${money(r.amount)}</b></div>`).join('')}</div>` : ''}
     ${daily ? `<div class="sec-head"><span>قيود اليوم (${num(todays.length)})</span></div>
     <div class="group">${todays.length ? todays.map((e) => `<button class="row" data-act="viewEntry" data-id="${e.id}">
-      <span class="grow"><span class="title">${esc(data.byId.get(e.clientId)?.name || '—')}</span>
-      <span class="muted xs">كمية ${num(e.qty)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
+      <span class="grow"><span class="title">${esc(data.byId.get(e.clientId)?.name || '—')}${noTag(e)}</span>
+      <span class="muted xs">${db.kindOf(e) === 'receipt' ? 'سند استلام · ' : ''}كمية ${num(e.qty)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
       <b class="mono">${money(e.amount)}</b></button>`).join('') : '<div class="row muted">لا توجد قيود في هذا اليوم.</div>'}</div>` : `
     <div class="sec-head"><span>التفاصيل حسب ${unit === 'day' ? 'اليوم' : unit === 'week' ? 'الأسبوع' : 'الشهر'}</span></div>
     <div class="group">${details.length ? details.map((s) => `<div class="row">
@@ -724,7 +726,8 @@ function vRestore() {
   <div class="page">
     <div class="note">${icon('history', 20)}<div class="sm">عند اختيار نسخة تختار: <b>دمج</b> (يضيف الجديد فقط ويتجاوز المكرر) أو <b>استبدال</b> كل البيانات.</div></div>
     ${cloud.configured() ? `<div class="sec-head"><span>مرسلة إليك من حسابات أخرى</span></div>
-    <div class="group" id="inboxList"><div class="row muted">جارٍ التحميل…</div></div>` : ''}
+    <div class="group" id="inboxList"><div class="row muted">جارٍ التحميل…</div></div>
+    <div id="inboxLog"></div>` : ''}
     <div class="sec-head"><span>Google Drive</span></div>
     <div class="group" id="cloudList"><div class="row muted">${auth.linked ? 'جارٍ التحميل…' : 'اسمح بالنسخ على Google Drive من الإعدادات لعرض النسخ السحابية.'}</div></div>
     <div class="sec-head"><span>على هذا الجهاز</span></div>
@@ -743,14 +746,33 @@ async function loadInbox() {
   try {
     const list = await cloud.inbox();
     if (!$('#inboxList')) return;
-    $('#inboxList').innerHTML = list.length ? list.map((x) => `<button class="row" data-act="restoreInbox" data-id="${esc(x.id)}">
-        <span class="avatar">${esc((x.fromName || x.fromEmail)[0] || '؟')}</span>
-        <span class="grow"><span class="title">من ${esc(x.fromName || x.fromEmail)}</span><span class="muted xs"><span dir="ltr">${esc(x.fromEmail)}</span> · ${fmtDateTime(x.sentAt)}</span></span>
+    const head = (x) => `<span class="avatar">${esc((x.fromName || x.fromEmail)[0] || '؟')}</span>
+        <span class="grow"><span class="title">من ${esc(x.fromName || x.fromEmail)}</span><span class="muted xs"><span dir="ltr">${esc(x.fromEmail)}</span> · أُرسلت ${fmtDateTime(x.sentAt)}</span></span>`;
+    const fresh = list.filter((x) => !x.usedAt), used = list.filter((x) => x.usedAt);
+    $('#inboxList').innerHTML = fresh.length ? fresh.map((x) => `<button class="row" data-act="restoreInbox" data-id="${esc(x.id)}">${head(x)}
         <span class="muted xs">${num(x.clients)} عميل · ${num(x.entries)} قيد</span></button>`).join('')
-      : '<div class="row muted">لا توجد نسخ مرسلة إليك.</div>';
+      : '<div class="row muted">لا توجد نسخ جديدة مرسلة إليك.</div>';
+    const log = $('#inboxLog');
+    if (log) log.innerHTML = used.length ? `<div class="sec-head"><span>سجل النسخ المستخدمة</span></div>
+      ${used.map((x) => `<div class="group inbox-used">
+        <button class="row" data-act="inboxUsedMenu" data-id="${esc(x.id)}">${head(x)}<span class="badge-used">${x.mode === 'replace' ? 'استُبدلت بها البيانات' : 'دُمجت'}</span></button>
+        ${importReport(x.report, x.usedAt)}</div>`).join('')}
+      <p class="foot">النسخة تُستخدم مرة واحدة فقط، ثم تبقى هنا سجلاً بما أُضيف منها.</p>` : '';
   } catch (e) {
     if ($('#inboxList')) $('#inboxList').innerHTML = `<div class="row tone-danger">${esc(cloudErrorText(e))}</div>`;
   }
+}
+
+/** تقرير بما أُضيف من نسخة: لكل عميل عدد القيود ومجموع الكمية والمبلغ. */
+function importReport(r, at) {
+  if (!r) return '';
+  const rows = Array.isArray(r.rows) ? r.rows : [];
+  const qty = rows.reduce((s, x) => s + (x.qty || 0), 0), amount = rows.reduce((s, x) => s + (x.amount || 0), 0);
+  return `<div class="row"><span class="grow"><span class="title">تقرير الإضافة</span><span class="muted xs">${at ? fmtDateTime(at) + ' · ' : ''}${num(r.clients || 0)} عميل جديد · ${num(r.entries || 0)} قيد مضاف${r.skipped ? ` · تُجووز ${num(r.skipped)} مكرر` : ''}</span></span></div>
+    ${rows.map((x) => `<div class="row report-row"><span class="grow"><span class="title">${esc(x.name)}${x.isNew ? ' <span class="tag-new">جديد</span>' : ''}</span>
+      <span class="muted xs">${x.n ? `${num(x.n)} قيد${x.from ? ` · رقم ${num(x.from)}${x.to !== x.from ? `–${num(x.to)}` : ''}` : ''} · كمية ${num(x.qty)}` : 'بلا قيود جديدة'}</span></span>
+      <b class="mono">${money(x.amount)}</b></div>`).join('')}
+    ${rows.length > 1 ? `<div class="row"><span class="grow"><b>الإجمالي</b><span class="muted xs">كمية ${num(qty)}</span></span><b class="mono">${money(amount)}</b></div>` : ''}`;
 }
 
 /** إرسال نسخة من عملاء محددين (بقيودهم فقط) إلى حساب Google آخر. */
@@ -1070,9 +1092,10 @@ function entryForm(client, kind = 'qty') {
       if (values.length > remaining()) { refreshDay(); return fail(`المتبقي لهذا العميل اليوم ${num(Math.max(0, remaining()))} فقط (الحد ${num(limit)}). احذف بعض الأسطر.`); }
       save.disabled = true; addBtn.disabled = true;
       let saved = 0;
+      const nos = [];
       try {
         for (const v of values) {
-          await db.addEntry({ clientId: clientId(), kind, date: f.date.value, ...(kind === 'qty' ? { qty: v } : { amount: v }), note, by: acct.current()?.email || '' });
+          nos.push(await db.addEntry({ clientId: clientId(), kind, date: f.date.value, ...(kind === 'qty' ? { qty: v } : { amount: v }), note, by: acct.current()?.email || '' }));
           saved++;
           inputs()[0].closest('.value-row').remove();   // ما حُفظ يُزال حتى لا يتكرر عند إعادة المحاولة
         }
@@ -1083,7 +1106,7 @@ function entryForm(client, kind = 'qty') {
         return fail((saved ? `حُفظ ${num(saved)}، وتعذّر الباقي: ` : '') + ex.message);
       }
       close();
-      toast(saved > 1 ? `حُفظ ${countOf(saved, kind)}` : K.saved, 'ok');
+      toast(saved > 1 ? `حُفظ ${countOf(saved, kind)} (رقم ${num(nos[0])}–${num(nos[nos.length - 1])})` : `${K.saved} رقم ${num(nos[0])}`, 'ok');
     };
   });
 }
@@ -1091,8 +1114,9 @@ function entryForm(client, kind = 'qty') {
 function entryView(client, entry) {
   const receipt = db.kindOf(entry) === 'receipt', what = receipt ? 'السند' : 'القيد';
   sheet(`<div class="form">
-    <div class="sheet-nav"><span></span><b>${receipt ? 'سند استلام' : 'تفاصيل القيد'}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
+    <div class="sheet-nav"><span></span><b>${receipt ? 'سند استلام' : 'تفاصيل القيد'}${entry.no ? ` رقم ${num(entry.no)}` : ''}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
     <div class="group">
+      ${entry.no ? `<div class="row"><span class="grow">الرقم التسلسلي</span><b class="mono">${num(entry.no)}</b></div>` : ''}
       <div class="row"><span class="grow">العميل</span><span class="muted">${esc(client?.name || '—')}</span></div>
       <div class="row"><span class="grow">التاريخ</span><span class="muted">${fmtDate(entry.date)}</span></div>
       ${receipt ? `<div class="row"><span class="grow">المبلغ المستلم</span><b class="mono tone-success">${money(entry.amount)}</b></div>`
@@ -1234,14 +1258,16 @@ function restoreMode(extra = []) {
     });
   });
 }
-/** getJson: دالة تعيد نص النسخة. */
-async function doRestore(getJson, extra = [], onExtra) {
+/** getJson: دالة تعيد نص النسخة. onDone(mode, result, json): بعد النجاح. */
+async function doRestore(getJson, extra = [], onExtra, onDone) {
   const mode = await restoreMode(extra);
   if (!mode) return;
   if (mode !== 'merge' && mode !== 'replace') return onExtra?.(mode);
   if (mode === 'replace' && !(await confirmBox('استبدال كل البيانات الحالية بهذه النسخة؟', 'ستُحفظ نسخة من بياناتك الحالية تلقائياً قبل الاستعادة.', 'استبدال', true))) return;
   try {
-    const r = await sync.restoreJson(await getJson(), mode);
+    const json = await getJson();
+    const r = await sync.restoreJson(json, mode);
+    if (onDone) { await onDone(mode, r, json); return; }
     if (mode === 'merge') {
       const parts = [r.clients && `${num(r.clients)} عميل جديد`, r.entries && `${num(r.entries)} قيد جديد`].filter(Boolean);
       toast(parts.length ? `أُضيف ${parts.join(' و')}${r.skipped ? ` · تُجووز ${num(r.skipped)} مكرر` : ''}` : 'لا جديد: كل ما في النسخة موجود لديك', parts.length ? 'ok' : undefined);
@@ -1335,7 +1361,18 @@ const actions = {
   restoreInbox: (el) => doRestore(() => cloud.inboxData(el.dataset.id), [['remove', 'btn wide danger-text', 'حذف من الوارد']], async () => {
     if (!(await confirmBox('حذف هذه النسخة من الوارد؟', 'لن تتأثر بياناتك.', 'حذف', true))) return;
     try { await cloud.inboxDelete(el.dataset.id); toast('حُذفت', 'ok'); loadInbox(); } catch (e) { toast(cloudErrorText(e), 'bad'); }
+  }, async (mode, r, json) => {
+    const report = mode === 'merge' ? r : db.snapshotSummary(JSON.parse(json));
+    try { await cloud.inboxMarkUsed(el.dataset.id, mode, report); }
+    catch (e) { toast('أُضيفت البيانات، لكن تعذّر تحديث السجل: ' + cloudErrorText(e), 'bad'); }
+    toast(report.entries || report.clients ? `أُضيف ${num(report.clients)} عميل و${num(report.entries)} قيد · التقرير بالأسفل` : 'لا جديد: كل ما في النسخة موجود لديك', 'ok');
+    loadInbox();
+    $('#inboxLog')?.scrollIntoView({ behavior: 'smooth' });
   }),
+  inboxUsedMenu: (el) => actionMenu([{ label: 'حذف من السجل', icon: 'trash', danger: true, run: async () => {
+    if (!(await confirmBox('حذف هذا السجل؟', 'لن تتأثر بياناتك.', 'حذف', true))) return;
+    try { await cloud.inboxDelete(el.dataset.id); toast('حُذف', 'ok'); loadInbox(); } catch (e) { toast(cloudErrorText(e), 'bad'); }
+  } }]),
   sendBackup: () => sendForm(),
 };
 
@@ -1445,6 +1482,7 @@ async function boot() {
   });
   if (cloud.configured() && navigator.onLine) cloud.sharedWithMe().then(() => { if (route().name === 'home' || route().name === 'settings') render(); }).catch(() => {});
   db.onChange(() => render());
+  if (can.manage) db.ensureNumbers().catch(() => {});   // ترقيم القيود القديمة مرة واحدة
   window.addEventListener('hashchange', render);
   window.addEventListener('online', updateSyncBadges);
   window.addEventListener('offline', updateSyncBadges);
