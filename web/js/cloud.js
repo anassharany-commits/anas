@@ -175,14 +175,15 @@ async function push(L) {
       await db.outboxDone(items);
       continue;
     }
-    // المستخدم المضاف: يرفع القيود الجديدة فقط، كل قيد مرة واحدة (إنشاء لا تعديل).
+    // المستخدم المضاف: يرفع الجديد فقط (القيود، والعملاء إن كان مسموحاً له)، كل واحد مرة واحدة (إنشاء لا تعديل).
     for (const it of items) {
-      if (it.col === 'entries' && it.rec && acct.can.addEntry) {
+      const allowed = it.rec && ((it.col === 'entries' && acct.can.addEntry) || (it.col === 'clients' && acct.can.addClient));
+      if (allowed) {
         try { await commit([toWrite(L, it, { exists: false })]); }
         catch (e) {
           // ربما رُفع سابقاً وانقطع الرد: إن كان موجوداً فقد تم.
           if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'PERMISSION_DENIED'].includes(e.code)) throw e;
-          const exists = await call(`/ledgers/${L}/entries/${it.id}`).catch(() => null);
+          const exists = await call(`/ledgers/${L}/${it.col}/${it.id}`).catch(() => null);
           if (!exists) throw e;
         }
       }

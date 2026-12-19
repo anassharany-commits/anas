@@ -188,8 +188,9 @@ export function cancelChange(id) {
 }
 
 /** إنشاء عميل جديد، أو تعديله إذا كان طلب التعديل جاهزاً (بعد 48 ساعة). */
-export async function saveClient({ id, name, notes = '' }) {
-  mustManage();
+export async function saveClient({ id, name, notes = '', by = '' }) {
+  if (id) mustManage();
+  else if (!can.addClient) throw new Error(NO_PERMISSION);
   const phone = '';
   name = name.replace(/\s+/g, ' ').trim();
   if (id && !changeReady(await getClient(id), 'edit')) throw new Error('تعديل بيانات العميل يحتاج طلباً ينتظر 48 ساعة.');
@@ -208,7 +209,7 @@ export async function saveClient({ id, name, notes = '' }) {
         queue(tx, 'clients', id);
       };
     } else {
-      store.add({ id: cid, name, phone, notes: notes.trim(), createdAt: now, updatedAt: now });
+      store.add({ id: cid, name, phone, notes: notes.trim(), createdAt: now, updatedAt: now, ...(by && !can.manage ? { by } : {}) });
       queue(tx, 'clients', cid);
     }
     return cid;

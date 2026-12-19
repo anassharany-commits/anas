@@ -40,9 +40,10 @@ export const filePrefix = () => (prefix() ? `u-${current().uid}-` : '');
 //   entry = يستطيع الإضافة (قيد أو سند) · viewer = قراءة فقط · reports = قديم (تقارير فقط).
 export const ROLES = { owner: 'المالك' };
 export const CAPS = {
-  view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم.'],
+  view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم. بدونها يرى من يضيف بيانات آخر 30 يوماً فقط.'],
   qty: ['إضافة قيد (كمية)', 'يسجّل قيوداً جديدة بالكمية.'],
   receipt: ['إضافة سند استلام (مبلغ)', 'يسجّل سندات استلام جديدة بالمبلغ.'],
+  addClient: ['إضافة عميل', 'يضيف عملاء جدداً، دون تعديلهم أو حذفهم.'],
   reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
 export const ledger = () => read(key('ledger.active'), null);
@@ -54,9 +55,11 @@ export const role = () => ledger()?.role || 'owner';
 const owner = () => role() === 'owner';
 export const can = {
   /** صفحة العملاء: للعرض أو لاختيار العميل عند الإضافة. */
-  get clients() { return owner() || perms().view || perms().kinds.length > 0; },
-  /** رؤية القيود والسندات والمجاميع داخل صفحة العميل. */
+  get clients() { return owner() || perms().view || perms().kinds.length > 0 || perms().addClient; },
+  /** رؤية كل القيود والسندات. من يضيف فقط (بلا «عرض») يرى آخر 30 يوماً (انظر viewSince). */
   get viewEntries() { return owner() || perms().view; },
+  /** إضافة عميل جديد (المالك، أو مستخدم مُنح الصلاحية). التعديل والحذف للمالك وحده. */
+  get addClient() { return owner() || (role() === 'entry' && perms().addClient); },
   get reports() { return owner() || perms().reports; },
   get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
   /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند استلام). */
@@ -71,8 +74,16 @@ export const KINDS = { qty: 'قيد', receipt: 'سند استلام' };
  * view/reports: عرض العملاء والقيود / التقارير. kinds: ما يضيفه (qty، receipt).
  * back/fwd: الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح).
  */
-export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
-const OWNER_PERMS = { view: true, reports: true, kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };   // المدير: كل شيء مفتوح
+export const DEFAULT_PERMS = { view: true, reports: false, addClient: false, kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
+const OWNER_PERMS = { view: true, reports: true, addClient: true, kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };
+/** من يضيف دون صلاحية «العرض» يرى بيانات آخر هذا العدد من الأيام فقط. */
+export const RECENT_DAYS = 30;
+/** أقدم تاريخ يراه المستخدم في صفحات العملاء (null = كل شيء). */
+export function viewSince() {
+  if (can.viewEntries) return null;
+  const d = new Date(); d.setDate(d.getDate() - (RECENT_DAYS - 1));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}   // المدير: كل شيء مفتوح
 /** يوحّد الصلاحيات، ويفهم المستخدمين المضافين قبل نظام المربعات (role فقط). */
 export function normPerms(p, r = 'entry') {
   const n = (v, d) => (Number.isInteger(v) && v >= -1 ? v : d);
@@ -81,15 +92,16 @@ export function normPerms(p, r = 'entry') {
   return {
     view: typeof p?.view === 'boolean' ? p.view : r !== 'reports',
     reports: typeof p?.reports === 'boolean' ? p.reports : r !== 'entry',
+    addClient: r === 'entry' && p?.addClient === true,
     kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd), limit: limit === 0 ? 1 : limit,
   };
 }
 /** role لقواعد الخادم: entry إن كان يضيف شيئاً، وإلا viewer. */
-export const roleFor = (p) => (p.kinds.length ? 'entry' : 'viewer');
+export const roleFor = (p) => (p.kinds.length || p.addClient ? 'entry' : 'viewer');
 export const perms = () => (owner() ? OWNER_PERMS : normPerms(ledger()?.perms, role()));
 /** وصف الصلاحيات المختارة. */
 export function capsText(p) {
-  const on = [p.view && 'view', ...p.kinds, p.reports && 'reports'].filter(Boolean);
-  if (on.length === 4) return 'كل الصلاحيات';
+  const on = [p.view && 'view', ...p.kinds, p.addClient && 'addClient', p.reports && 'reports'].filter(Boolean);
+  if (on.length === Object.keys(CAPS).length) return 'كل الصلاحيات';
   return on.map((k) => CAPS[k][0]).join(' · ') || 'بلا صلاحيات';
 }

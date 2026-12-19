@@ -101,7 +101,7 @@ const hasEntryBar = () => can.addKind('qty') || can.addKind('receipt');
 // ---------------------------------------------------------------- العملاء
 function vClients() {
   if (!data.clients.length) {
-    return navBar({ title: 'العملاء' }) + (can.manage
+    return navBar({ title: 'العملاء' }) + (can.addClient
       ? empty('users', 'ابدأ بإضافة أول عميل', 'سجّل يوميات وحسابات كل عميل في مكان واحد، حتى دون إنترنت.',
         `<button class="btn primary" data-act="newClient">${icon('plus', 18)} إضافة عميل</button>`)
       : empty('users', 'لا يوجد عملاء بعد', 'يظهر هنا العملاء الذين يضيفهم صاحب الدفتر.'));
@@ -109,7 +109,7 @@ function vClients() {
   return navBar({
     title: 'العملاء',
     actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[ui.sort]}</span></button>
-              ${can.manage ? `<button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>` : ''}`,
+              ${can.addClient ? `<button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>` : ''}`,
   }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>
@@ -124,10 +124,12 @@ function renderClientList() {
   const month = rep.currentRange('month');
   const q = ui.search.trim();
   let list = data.clients.filter((c) => !q || c.name.includes(q));
+  const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
   const totals = new Map(), mQty = new Map(), last = new Map(), counts = new Map(), qty = new Map(), amount = new Map();
   const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
   for (const e of data.entries) {
-    if (e.date >= month.from && e.date < month.to) { add(totals, e.clientId, e.amount); add(mQty, e.clientId, e.qty); }
+    if (since && e.date < since) continue;
+    if (since || (e.date >= month.from && e.date < month.to)) { add(totals, e.clientId, e.amount); add(mQty, e.clientId, e.qty); }
     if (!last.has(e.clientId) || e.date > last.get(e.clientId)) last.set(e.clientId, e.date);
     add(counts, e.clientId, 1); add(qty, e.clientId, e.qty); add(amount, e.clientId, e.amount);
   }
@@ -137,17 +139,10 @@ function renderClientList() {
   list.sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
     recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
   // عمودا الكميات والرصيد: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
-  const allTime = ['count', 'qty', 'amount'].includes(ui.sort);
+  const allTime = !since && ['count', 'qty', 'amount'].includes(ui.sort);
   const qtyOf = (c) => (allTime ? qty : mQty).get(c.id) || 0;
   const balOf = (c) => (allTime ? amount : totals).get(c.id) || 0;
 
-  if (!can.viewEntries) {   // يضيف فقط: أسماء العملاء بلا قيود ولا مجاميع
-    box.innerHTML = list.length ? `<div class="group">${list.sort(byName).map((c) => `
-      <a class="row" href="#/c/${encodeURIComponent(c.id)}"><span class="avatar">${esc([...c.name][0] || '؟')}</span>
-        <span class="grow"><span class="title">${esc(c.name)}</span></span>${icon('forward', 16, 'chev')}</a>`).join('')}</div>`
-      : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
-    return;
-  }
   box.innerHTML = list.length ? `<div class="group">
     <div class="row list-head"><span class="avatar-space"></span><span class="grow">العميل</span>
       <span class="num-col">الكميات</span><span class="num-col">الرصيد</span><span class="chev-space"></span></div>
@@ -160,7 +155,7 @@ function renderClientList() {
       <span class="num-col"><b class="mono">${money(balOf(c))}</b></span>
       ${icon('forward', 16, 'chev')}
     </a>`).join('')}</div>
-    <p class="foot">الكميات والرصيد ${allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}.</p>`
+    <p class="foot">الكميات والرصيد ${since ? `لآخر ${num(acct.RECENT_DAYS)} يوماً (حسب صلاحيتك)` : allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}.</p>`
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
 }
 
@@ -222,10 +217,11 @@ function dayTotals(items) {
 function vClient(id) {
   const c = data.byId.get(id);
   if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
-  const es = data.entries.filter((e) => e.clientId === id);
+  const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
+  const es = data.entries.filter((e) => e.clientId === id && (!since || e.date >= since));
   const w = rep.currentRange('week'), m = rep.currentRange('month');
   const sw = rep.summarize(es, w.from, w.to), sm = rep.summarize(es, m.from, m.to), sa = rep.summarize(es, '0000', null);
-  const from = { week: w.from, month: m.from, all: '0000' }[ui.filter];
+  const from = since || { week: w.from, month: m.from, all: '0000' }[ui.filter];
   const visible = es.filter((e) => e.date >= from)
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
   const days = new Map();
@@ -249,11 +245,12 @@ function vClient(id) {
   }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     ${can.manage ? requestBanner(c) : ''}
-    ${can.viewEntries ? '' : `<div class="note">${icon('lock', 20)}<div class="sm">صلاحيتك في هذا الدفتر: الإضافة فقط، دون عرض القيود السابقة.</div></div>`}
+    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك بيانات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>
+    <div class="stats3">${card(`آخر ${num(acct.RECENT_DAYS)} يوماً`, sa.amount, sa.qty)}</div>` : ''}
     ${can.viewEntries ? `<div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>` : ''}
     ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>` : ''}
-    ${can.viewEntries ? `${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
-    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}` : ''}
+    ${since ? '' : seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
+    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}
   </div>
   ${entryBar(c.id)}`;
 }
@@ -596,7 +593,7 @@ function vUsers() {
     <button class="btn primary wide" data-act="addUser" style="margin-top:12px">${icon('plus', 18)} إضافة مستخدم</button>
     <div class="sec-head"><span>الصلاحيات المتاحة</span></div>
     <div class="group">${Object.values(acct.CAPS).map(([l, h]) => `<div class="row"><span class="grow"><b>${esc(l)}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
-    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. الحذف وإضافة العملاء وتعديلهم والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
+    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. تعديل العملاء وحذفهم وحذف القيود والنسخ الاحتياطي لك وحدك. الصلاحيات محمية في الخادم أيضاً.</p>
   </div>`;
 }
 
@@ -627,12 +624,12 @@ function limitsText(p) {
   const dates = [dayText(p.back, 'قبل'), dayText(p.fwd, 'بعد')].filter(Boolean).join(' و') || 'اليوم فقط';
   return `${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
 }
-const CAP_ORDER = ['view', 'qty', 'receipt', 'reports'];
+const CAP_ORDER = ['view', 'qty', 'receipt', 'addClient', 'reports'];
 const capsBox = (p) => {
-  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : p.kinds.includes(k));
+  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : k === 'addClient' ? !!p.addClient : p.kinds.includes(k));
   const all = CAP_ORDER.every(on);
   return `<div class="group">
-    <label class="row radio"><input type="checkbox" data-all ${all ? 'checked' : ''}><span class="grow"><b>كل الصلاحيات</b><span class="muted xs">تحديد الصلاحيات الأربع دفعة واحدة</span></span></label>
+    <label class="row radio"><input type="checkbox" data-all ${all ? 'checked' : ''}><span class="grow"><b>كل الصلاحيات</b><span class="muted xs">تحديد كل الصلاحيات دفعة واحدة</span></span></label>
     ${CAP_ORDER.map((k) => `<label class="row radio"><input type="checkbox" name="cap" value="${k}" ${on(k) ? 'checked' : ''}>
       <span class="grow">${esc(acct.CAPS[k][0])}<span class="muted xs">${esc(acct.CAPS[k][1])}</span></span></label>`).join('')}
   </div>`;
@@ -688,7 +685,7 @@ function userForm(email = '') {
     refresh();
     const readPerms = () => {
       const on = new Set(caps().filter((x) => x.checked).map((x) => x.value));
-      return { view: on.has('view'), reports: on.has('reports'), kinds: ['qty', 'receipt'].filter((k) => on.has(k)),
+      return { view: on.has('view'), reports: on.has('reports'), addClient: on.has('addClient'), kinds: ['qty', 'receipt'].filter((k) => on.has(k)),
         back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) };
     };
     f.oninput = () => { err.hidden = true; };
@@ -698,7 +695,7 @@ function userForm(email = '') {
       if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
       if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
       const perms = readPerms();
-      if (!perms.view && !perms.reports && !perms.kinds.length) return fail('اختر صلاحية واحدة على الأقل.');
+      if (!perms.view && !perms.reports && !perms.kinds.length && !perms.addClient) return fail('اختر صلاحية واحدة على الأقل.');
       const text = acct.capsText(perms) + (perms.kinds.length ? `\n${limitsText(perms)}` : '');
       if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحيات: ${text}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
       run(mail, perms, editing ? 'حُدّثت الصلاحيات' : 'أُضيف المستخدم ✓');
@@ -928,7 +925,7 @@ function clientForm(client) {
         : await confirmBox(`إنشاء العميل «${name}»؟`, `تأكد من الاسم قبل الإنشاء.\n🔒 بعد الإنشاء لا يمكن تعديل بيانات العميل أو حذفه إلا بطلب، ويصبح متاحاً بعد 48 ساعة من الطلب.`, 'إنشاء العميل');
       if (!sure) return;
       let id;
-      try { id = await db.saveClient({ id: client?.id, name, notes: el['notes'].value }); }
+      try { id = await db.saveClient({ id: client?.id, name, notes: el['notes'].value, by: acct.current()?.email || '' }); }
       catch (err) { er.textContent = err.message; er.hidden = false; return; }   // حماية إضافية من قاعدة البيانات
       close();
       if (!client) { go(`#/c/${encodeURIComponent(id)}`); toast('أُنشئ العميل', 'ok'); }
