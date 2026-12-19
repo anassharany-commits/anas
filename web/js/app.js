@@ -83,7 +83,7 @@ function updateSyncBadges() {
 }
 
 const card = (title, amount, qty) => `
-  <div class="stat"><span class="muted sm">${title}</span><b class="mono">${money(amount)}</b><span class="muted xs">الكمية: ${num(qty)}</span></div>`;
+  <div class="stat"><span class="muted sm">${title}</span><b class="mono">${num(amount / 100)}<small> ر.س.</small></b><span class="muted xs">كمية ${num(qty)}</span></div>`;
 
 const empty = (ic, title, body, action = '') => `
   <div class="empty">${icon(ic, 44)}<h3>${title}</h3><p class="muted">${body}</p>${action}</div>`;
@@ -145,17 +145,17 @@ function renderClientList() {
 
   box.innerHTML = list.length ? `<div class="group">
     <div class="row list-head"><span class="avatar-space"></span><span class="grow">العميل</span>
-      <span class="num-col">الكميات</span><span class="num-col">الرصيد</span><span class="chev-space"></span></div>
+      <span class="num-col">الكميات</span><span class="num-col">الرصيد ر.س.</span><span class="chev-space"></span></div>
     ${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
       <span class="avatar">${esc([...c.name][0] || '؟')}</span>
       <span class="grow"><span class="title">${esc(c.name)}</span>
         <span class="muted xs">${last.has(c.id) ? `${num(counts.get(c.id))} قيد` : 'لا توجد قيود'}</span></span>
       <span class="num-col"><b class="mono">${num(qtyOf(c))}</b></span>
-      <span class="num-col"><b class="mono">${money(balOf(c))}</b></span>
+      <span class="num-col"><b class="mono">${num(balOf(c) / 100)}</b></span>
       ${icon('forward', 16, 'chev')}
     </a>`).join('')}</div>
-    <p class="foot">الكميات والرصيد ${since ? `لآخر ${num(acct.RECENT_DAYS)} يوماً (حسب صلاحيتك)` : allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}.</p>`
+    <p class="foot">الكميات والرصيد ${since ? `لآخر ${num(acct.RECENT_DAYS)} يوماً (حسب صلاحيتك)` : allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}</p>`
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
 }
 
@@ -176,7 +176,7 @@ function vHome() {
     </header>
     <section class="home-hero">
       <img class="home-logo" src="icons/icon-192.png" alt="" width="76" height="76">
-      <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''} 👋</p>
+      <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''}</p>
       <p class="home-welcome">مرحباً بك في</p>
       <h1 class="home-title">تطبيق خاص</h1>
       <p class="home-sub">يوميات وحسابات عملائك في مكان واحد</p>
@@ -184,23 +184,24 @@ function vHome() {
     </section>
     ${ledgerBanner()}
 
-    ${can.reports ? `<section class="home-today">
-      <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs">${num(day.count)} قيد · ${num(active)} عميل</span></div>
+    ${can.reports ? `<section class="home-today" aria-label="ملخص اليوم">
+      <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs receipt-no">${num(day.count)} قيد · ${num(active)} عميل</span></div>
+      <div class="home-today-main"><span class="muted xs">مبالغ اليوم</span><b class="mono">${money(day.amount)}</b></div>
+      <div class="receipt-tear" aria-hidden="true"></div>
       <div class="home-stats">
-        <div><span class="muted xs">مبالغ اليوم</span><b class="mono">${money(day.amount)}</b></div>
         <div><span class="muted xs">كمية اليوم</span><b class="mono">${num(day.qty)}</b></div>
-        <div><span class="muted xs">هذا الشهر</span><b class="mono">${money(month.amount)}</b></div>
+        <div><span class="muted xs">مبالغ هذا الشهر</span><b class="mono">${money(month.amount)}</b></div>
       </div>
     </section>` : ''}
 
     <nav class="home-tiles" aria-label="الأقسام">
       ${can.clients ? `<a class="home-tile" href="#/clients">
-        <span class="home-tile-ic blue">${icon('users', 30)}</span>
+        <span class="home-tile-ic blue">${icon('users', 26)}</span>
         <span class="grow"><b>العملاء</b><span class="muted sm">${data.clients.length ? `${num(data.clients.length)} عميل · ${can.addEntry ? 'سجّل القيود اليومية' : 'عرض القيود'}` : can.manage ? 'ابدأ بإضافة أول عميل' : 'لا يوجد عملاء بعد'}</span></span>
         ${icon('forward', 18, 'chev')}
       </a>` : ''}
       ${can.reports ? `<a class="home-tile" href="#/reports">
-        <span class="home-tile-ic green">${icon('chart', 30)}</span>
+        <span class="home-tile-ic green">${icon('chart', 26)}</span>
         <span class="grow"><b>التقارير</b><span class="muted sm">يومية · أسبوعية · شهرية</span></span>
         ${icon('forward', 18, 'chev')}
       </a>` : ''}
@@ -228,7 +229,7 @@ function vClient(id) {
   for (const e of visible) { if (!days.has(e.date)) days.set(e.date, []); days.get(e.date).push(e); }
 
   const sections = [...days].map(([day, items]) => `
-    <div class="sec-head"><span>${fmtDate(day)}</span><b class="mono">${dayTotals(items)}</b></div>
+    <div class="sec-head"><span>${fmtDate(day)}</span>${items.length > 1 ? `<b class="mono">${dayTotals(items)}</b>` : ''}</div>
     <div class="group">${items.map((e) => `
       <button class="row" data-act="viewEntry" data-id="${e.id}">${db.kindOf(e) === 'receipt' ? `
         <span class="grow"><span class="title">${icon('cash', 16, 'tone-success')} سند استلام${noTag(e)}</span>
