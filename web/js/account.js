@@ -42,7 +42,7 @@ export const ROLES = { owner: 'المالك' };
 export const CAPS = {
   view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم. بدونها يرى من يضيف بيانات آخر 30 يوماً فقط.'],
   qty: ['إضافة قيد (كمية)', 'يسجّل قيوداً جديدة بالكمية.'],
-  receipt: ['إضافة سند استلام (مبلغ)', 'يسجّل سندات استلام جديدة بالمبلغ.'],
+  receipt: ['إضافة سند صرف (مبلغ)', 'يسجّل سندات صرف جديدة بالمبلغ.'],
   addClient: ['إضافة عميل', 'يضيف عملاء جدداً، دون تعديلهم أو حذفهم.'],
   reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
@@ -62,14 +62,14 @@ export const can = {
   get addClient() { return owner() || (role() === 'entry' && perms().addClient); },
   get reports() { return owner() || perms().reports; },
   get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
-  /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند استلام). */
+  /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند صرف). */
   addKind(kind) { return this.addEntry && perms().kinds.includes(kind); },
   /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
   get manage() { return owner(); },
 };
 
 // ---- صلاحيات المستخدم المضاف (يحددها المالك لكل مستخدم) ----
-export const KINDS = { qty: 'قيد', receipt: 'سند استلام' };
+export const KINDS = { qty: 'قيد', receipt: 'سند صرف' };
 /**
  * view/reports: عرض العملاء والقيود / التقارير. kinds: ما يضيفه (qty، receipt).
  * back/fwd: الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح).

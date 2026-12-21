@@ -13,7 +13,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
 /** ترتيب العملاء: أبجدي افتراضياً ويعود أبجدياً عند كل فتح للتطبيق. */
 const SORTS = { name: 'أبجدي', count: 'عدد القيود', qty: 'الكمية', amount: 'المبلغ', recent: 'آخر تحديث' };
-const ui = { search: '', sort: 'name', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
+const ui = { search: '', sort: 'name', filter: 'month', tab: 'qty', period: 'week', metric: 'amount', reportClient: '',
   from: rep.currentRange('month').from, to: today(), day: today() };   // الفترة المحددة: من بداية الشهر حتى اليوم
 let data = { clients: [], entries: [], byId: new Map() };
 let lastRoute = '';
@@ -82,17 +82,15 @@ function updateSyncBadges() {
   if (cb) cb.innerHTML = cloudBoxHtml();
 }
 
-const card = (title, amount, qty) => `
-  <div class="stat"><span class="muted sm">${title}</span><b class="mono">${num(amount / 100)}<small> ر.س.</small></b><span class="muted xs">كمية ${num(qty)}</span></div>`;
 
 const empty = (ic, title, body, action = '') => `
   <div class="empty">${icon(ic, 44)}<h3>${title}</h3><p class="muted">${body}</p>${action}</div>`;
 
-/** شريط الإدخال السفلي: قيد جديد وسند استلام (حسب الصلاحية). id فارغ = يُختار العميل في النموذج. */
+/** شريط الإدخال السفلي: قيد جديد وسند صرف (حسب الصلاحية). id فارغ = يُختار العميل في النموذج. */
 const entryBar = (id = '') => {
   const btns = [
     can.addKind('qty') && `<button class="btn primary" data-act="newEntry" data-kind="qty" data-id="${esc(id)}">${icon('plus-circle', 20)} قيد جديد</button>`,
-    can.addKind('receipt') && `<button class="btn success" data-act="newEntry" data-kind="receipt" data-id="${esc(id)}">${icon('cash', 20)} سند استلام</button>`,
+    can.addKind('receipt') && `<button class="btn success" data-act="newEntry" data-kind="receipt" data-id="${esc(id)}">${icon('cash', 20)} سند صرف</button>`,
   ].filter(Boolean);
   return btns.length ? `<div class="bottom-bar two">${btns.join('')}</div>` : '';
 };
@@ -138,14 +136,14 @@ function renderClientList() {
   const desc = (m) => (a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b);
   list.sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
     recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
-  // عمودا الكميات والرصيد: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
+  // عمودا الكميات والصرف: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
   const allTime = !since && ['count', 'qty', 'amount'].includes(ui.sort);
   const qtyOf = (c) => (allTime ? qty : mQty).get(c.id) || 0;
   const balOf = (c) => (allTime ? amount : totals).get(c.id) || 0;
 
   box.innerHTML = list.length ? `<div class="group">
     <div class="row list-head"><span class="avatar-space"></span><span class="grow">العميل</span>
-      <span class="num-col">الكميات</span><span class="num-col">الرصيد ر.س.</span><span class="chev-space"></span></div>
+      <span class="num-col">الكميات</span><span class="num-col">الصرف ر.س.</span><span class="chev-space"></span></div>
     ${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
       <span class="avatar">${esc([...c.name][0] || '؟')}</span>
@@ -155,19 +153,16 @@ function renderClientList() {
       <span class="num-col"><b class="mono">${num(balOf(c) / 100)}</b></span>
       ${icon('forward', 16, 'chev')}
     </a>`).join('')}</div>
-    <p class="foot">الكميات والرصيد ${since ? `لآخر ${num(acct.RECENT_DAYS)} يوماً (حسب صلاحيتك)` : allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}</p>`
+    <p class="foot">الكميات والصرف ${since ? `لآخر ${num(acct.RECENT_DAYS)} يوماً (حسب صلاحيتك)` : allTime ? 'إجمالي كل الفترات' : 'لهذا الشهر'}</p>`
     : empty('search', 'لا نتائج', `لا يوجد عميل يطابق «${esc(q)}».`);
 }
 
 // ---------------------------------------------------------------- الصفحة الرئيسية
 function vHome() {
-  const now = new Date(), t = today(), m = rep.currentRange('month');
+  const now = new Date();
   const s = acct.current();
   const first = (s?.name || '').trim().split(/\s+/)[0];
   const greet = now.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
-  const day = rep.summarize(data.entries, t, ymdOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)));
-  const month = rep.summarize(data.entries, m.from, m.to);
-  const active = new Set(data.entries.filter((e) => e.date === t).map((e) => e.clientId)).size;
   return `
   <div class="home">
     <header class="home-top">
@@ -183,16 +178,6 @@ function vHome() {
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>
     ${ledgerBanner()}
-
-    ${can.reports ? `<section class="home-today" aria-label="ملخص اليوم">
-      <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs receipt-no">${num(day.count)} قيد · ${num(active)} عميل</span></div>
-      <div class="home-today-main"><span class="muted xs">مبالغ اليوم</span><b class="mono">${money(day.amount)}</b></div>
-      <div class="receipt-tear" aria-hidden="true"></div>
-      <div class="home-stats">
-        <div><span class="muted xs">كمية اليوم</span><b class="mono">${num(day.qty)}</b></div>
-        <div><span class="muted xs">مبالغ هذا الشهر</span><b class="mono">${money(month.amount)}</b></div>
-      </div>
-    </section>` : ''}
 
     <nav class="home-tiles" aria-label="الأقسام">
       ${can.clients ? `<a class="home-tile" href="#/clients">
@@ -219,9 +204,13 @@ function vClient(id) {
   const c = data.byId.get(id);
   if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
   const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
-  const es = data.entries.filter((e) => e.clientId === id && (!since || e.date >= since));
+  // صفحتان: قيود الكمية، وسندات الصرف (لكل منهما تسلسله)
+  const isQty = ui.tab !== 'receipt', kind = isQty ? 'qty' : 'receipt';
+  const es = data.entries.filter((e) => e.clientId === id && db.kindOf(e) === kind && (!since || e.date >= since));
   const w = rep.currentRange('week'), m = rep.currentRange('month');
   const sw = rep.summarize(es, w.from, w.to), sm = rep.summarize(es, m.from, m.to), sa = rep.summarize(es, '0000', null);
+  const stat = (title, s) => `<div class="stat"><span class="muted sm">${title}</span>
+    <b class="mono">${isQty ? num(s.qty) : `${num(s.amount / 100)}<small> ر.س.</small>`}</b><span class="muted xs">${num(s.count)} ${isQty ? 'قيد' : 'سند'}</span></div>`;
   const from = since || { week: w.from, month: m.from, all: '0000' }[ui.filter];
   const visible = es.filter((e) => e.date >= from)
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
@@ -231,13 +220,10 @@ function vClient(id) {
   const sections = [...days].map(([day, items]) => `
     <div class="sec-head"><span>${fmtDate(day)}</span>${items.length > 1 ? `<b class="mono">${dayTotals(items)}</b>` : ''}</div>
     <div class="group">${items.map((e) => `
-      <button class="row" data-act="viewEntry" data-id="${e.id}">${db.kindOf(e) === 'receipt' ? `
-        <span class="grow"><span class="title">${icon('cash', 16, 'tone-success')} سند استلام${noTag(e)}</span>
+      <button class="row" data-act="viewEntry" data-id="${e.id}">
+        <span class="grow"><span class="title">${icon(isQty ? 'box' : 'cash', 16, 'muted')} ${isQty ? 'قيد' : 'سند صرف'}${noTag(e)}</span>
           ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
-        <b class="mono tone-success">${money(e.amount)}</b>` : `
-        <span class="grow"><span class="title">${icon('box', 16, 'muted')} قيد${noTag(e)}</span>
-          ${e.note ? `<span class="muted xs">${esc(e.note)}</span>` : ''}</span>
-        <b class="mono">${num(e.qty)}</b>`}
+        <b class="mono">${isQty ? num(e.qty) : money(e.amount)}</b>
       </button>`).join('')}</div>`).join('');
 
   return navBar({
@@ -246,12 +232,13 @@ function vClient(id) {
   }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
     ${can.manage ? requestBanner(c) : ''}
+    ${seg('tab', [['qty', 'قيود الكمية'], ['receipt', 'سندات الصرف']])}
     ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك بيانات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>
-    <div class="stats3">${card(`آخر ${num(acct.RECENT_DAYS)} يوماً`, sa.amount, sa.qty)}</div>` : ''}
-    ${can.viewEntries ? `<div class="stats3">${card('الأسبوع', sw.amount, sw.qty)}${card('الشهر', sm.amount, sm.qty)}${card('الإجمالي', sa.amount, sa.qty)}</div>` : ''}
-    ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:600">${icon('chart', 20)} تقرير العميل</a>` : ''}
+    <div class="stats3">${stat(`آخر ${num(acct.RECENT_DAYS)} يوماً`, sa)}</div>` : ''}
+    ${can.viewEntries ? `<div class="stats3">${stat('الأسبوع', sw)}${stat('الشهر', sm)}${stat('الإجمالي', sa)}</div>` : ''}
+    ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:500">${icon('chart', 20)} تقرير العميل</a>` : ''}
     ${since ? '' : seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
-    ${sections || empty('file', 'لا توجد قيود في هذه الفترة', hasEntryBar() ? 'سجّل قيداً أو سند استلام من الأزرار بالأسفل.' : '')}
+    ${sections || empty(isQty ? 'box' : 'cash', `لا توجد ${isQty ? 'قيود كمية' : 'سندات صرف'} في هذه الفترة`, hasEntryBar() ? 'سجّل من الأزرار بالأسفل' : '')}
   </div>
   ${entryBar(c.id)}`;
 }
@@ -283,7 +270,7 @@ function deletedIn(scope, from, to) {
     .sort((a, b) => b.deletedAt - a.deletedAt);
 }
 /** الرقم التسلسلي للقيد أو السند. */
-const noTag = (e) => (e.no ? ` <span class="entry-no">#${num(e.no)}</span>` : '');
+const noTag = (e) => (e.sn ? ` <span class="entry-no">#${num(e.sn)}</span>` : '');
 const deletedName = (d) => data.byId.get(d.clientId)?.name || d.clientName || '—';
 
 function deletedSection(dels, scope) {
@@ -291,7 +278,7 @@ function deletedSection(dels, scope) {
   const total = dels.reduce((s, d) => s + d.amount, 0);
   return `<div class="sec-head"><span>${icon('trash', 14)} قيود محذوفة (${num(dels.length)})</span><b class="mono tone-danger">${money(total)}</b></div>
     <div class="group">${dels.map((d) => `<div class="row deleted">
-      <span class="grow"><span class="title">${d.no ? `#${num(d.no)} · ` : ''}${scope ? '' : `${esc(deletedName(d))} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}</span>
+      <span class="grow"><span class="title">${d.sn ? `${db.kindOf(d) === 'receipt' ? 'سند' : 'قيد'} #${num(d.sn)} · ` : ''}${scope ? '' : `${esc(deletedName(d))} · `}${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} · كمية ${num(d.qty)}</span>
         <span class="muted xs">حُذف ${fmtDateTime(d.deletedAt)}${d.reason === 'client' ? ' (مع حذف العميل)' : ''}${d.note ? ` · ${esc(d.note)}` : ''}</span></span>
       <b class="mono">${money(d.amount)}</b></div>`).join('')}</div>
     <p class="foot">القيود المحذوفة لا تدخل في الإجماليات أعلاه، وتظهر هنا للمراجعة فقط.</p>`;
@@ -371,7 +358,7 @@ function vReports(fixedId) {
     ${daily ? `<div class="sec-head"><span>قيود اليوم (${num(todays.length)})</span></div>
     <div class="group">${todays.length ? todays.map((e) => `<button class="row" data-act="viewEntry" data-id="${e.id}">
       <span class="grow"><span class="title">${esc(data.byId.get(e.clientId)?.name || '—')}${noTag(e)}</span>
-      <span class="muted xs">${db.kindOf(e) === 'receipt' ? 'سند استلام · ' : ''}كمية ${num(e.qty)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
+      <span class="muted xs">${db.kindOf(e) === 'receipt' ? 'سند صرف · ' : ''}كمية ${num(e.qty)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
       <b class="mono">${money(e.amount)}</b></button>`).join('') : '<div class="row muted">لا توجد قيود في هذا اليوم.</div>'}</div>` : `
     <div class="sec-head"><span>التفاصيل حسب ${unit === 'day' ? 'اليوم' : unit === 'week' ? 'الأسبوع' : 'الشهر'}</span></div>
     <div class="group">${details.length ? details.map((s) => `<div class="row">
@@ -771,7 +758,7 @@ function importReport(r, at) {
   const qty = rows.reduce((s, x) => s + (x.qty || 0), 0), amount = rows.reduce((s, x) => s + (x.amount || 0), 0);
   return `<div class="row"><span class="grow"><span class="title">تقرير الإضافة</span><span class="muted xs">${at ? fmtDateTime(at) + ' · ' : ''}${num(r.clients || 0)} عميل جديد · ${num(r.entries || 0)} قيد مضاف${r.skipped ? ` · تُجووز ${num(r.skipped)} مكرر` : ''}</span></span></div>
     ${rows.map((x) => `<div class="row report-row"><span class="grow"><span class="title">${esc(x.name)}${x.isNew ? ' <span class="tag-new">جديد</span>' : ''}</span>
-      <span class="muted xs">${x.n ? `${num(x.n)} قيد${x.from ? ` · رقم ${num(x.from)}${x.to !== x.from ? `–${num(x.to)}` : ''}` : ''} · كمية ${num(x.qty)}` : 'بلا قيود جديدة'}</span></span>
+      <span class="muted xs">${x.n ? `${num(x.n)} قيد · كمية ${num(x.qty)}` : 'بلا قيود جديدة'}</span></span>
       <b class="mono">${money(x.amount)}</b></div>`).join('')}
     ${rows.length > 1 ? `<div class="row"><span class="grow"><b>الإجمالي</b><span class="muted xs">كمية ${num(qty)}</span></span><b class="mono">${money(amount)}</b></div>` : ''}`;
 }
@@ -975,13 +962,13 @@ function mountCalendar(box, input, min, max = '9999-12-31') {
 /**
  * إدخال جديد من نوعين، ولا يُعدَّل بعد الحفظ:
  *  - kind = 'qty'     قيد: التاريخ والكمية والملاحظة (بلا مبلغ).
- *  - kind = 'receipt' سند استلام: التاريخ والمبلغ والملاحظة (بلا كمية).
+ *  - kind = 'receipt' سند صرف: التاريخ والمبلغ والملاحظة (بلا كمية).
  * client = null: يُختار العميل من قائمة (من صفحة العملاء).
  * التاريخ: المالك أي يوم، والمستخدم المضاف حسب ما حدده له المالك.
  */
 const KIND_UI = {
   qty: { title: 'قيد جديد', save: 'حفظ القيد', saved: 'حُفظ القيد', unit: 'قيد', one: 'قيد سابق', two: 'قيدان سابقان', many: 'قيود سابقة', ic: 'box' },
-  receipt: { title: 'سند استلام', save: 'حفظ السند', saved: 'حُفظ سند الاستلام', unit: 'سند', one: 'سند سابق', two: 'سندان سابقان', many: 'سندات سابقة', ic: 'cash' },
+  receipt: { title: 'سند صرف', save: 'حفظ السند', saved: 'حُفظ سند الصرف', unit: 'سند', one: 'سند سابق', two: 'سندان سابقان', many: 'سندات سابقة', ic: 'cash' },
 };
 /** «قيدين» / «3 قيود» / «12 قيداً» ونحوها. */
 const countOf = (n, kind) => {
@@ -1115,9 +1102,9 @@ function entryForm(client, kind = 'qty') {
 function entryView(client, entry) {
   const receipt = db.kindOf(entry) === 'receipt', what = receipt ? 'السند' : 'القيد';
   sheet(`<div class="form">
-    <div class="sheet-nav"><span></span><b>${receipt ? 'سند استلام' : 'تفاصيل القيد'}${entry.no ? ` رقم ${num(entry.no)}` : ''}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
+    <div class="sheet-nav"><span></span><b>${receipt ? 'سند صرف' : 'تفاصيل القيد'}${entry.sn ? ` رقم ${num(entry.sn)}` : ''}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
     <div class="group">
-      ${entry.no ? `<div class="row"><span class="grow">الرقم التسلسلي</span><b class="mono">${num(entry.no)}</b></div>` : ''}
+      ${entry.sn ? `<div class="row"><span class="grow">الرقم التسلسلي للعميل</span><b class="mono">${num(entry.sn)}</b></div>` : ''}
       <div class="row"><span class="grow">العميل</span><span class="muted">${esc(client?.name || '—')}</span></div>
       <div class="row"><span class="grow">التاريخ</span><span class="muted">${fmtDate(entry.date)}</span></div>
       ${receipt ? `<div class="row"><span class="grow">المبلغ المستلم</span><b class="mono tone-success">${money(entry.amount)}</b></div>`

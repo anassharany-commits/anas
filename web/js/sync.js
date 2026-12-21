@@ -182,6 +182,7 @@ export async function restoreJson(json, mode = 'replace') {
   restoring = true;
   let result;
   try { result = mode === 'merge' ? await db.mergeSnapshot(snap) : await db.restoreSnapshot(snap); } finally { restoring = false; }
+  await db.ensureNumbers();   // نسخ قديمة بلا ترقيم لكل عميل
   generation++;
   backupNow();   // في الخلفية
   return result;

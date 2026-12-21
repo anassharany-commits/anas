@@ -270,16 +270,19 @@ export function dateRuleText() {
 /** الحد اليومي لكل نوع للعميل الواحد (Infinity = مفتوح للمدير أو حسب صلاحية المستخدم). */
 export const dailyLimit = () => (perms().limit < 0 ? Infinity : perms().limit);
 
-/** نوع القيد: qty (قيد كمية بلا مبلغ) أو receipt (سند استلام بمبلغ بلا كمية). القيود القديمة بلا نوع تُعامل حسب محتواها. */
+/** نوع القيد: qty (قيد كمية بلا مبلغ) أو receipt (سند صرف بمبلغ بلا كمية). القيود القديمة بلا نوع تُعامل حسب محتواها. */
 export const kindOf = (e) => e.kind || (e.qty > 0 ? 'qty' : 'receipt');
 
-// ---- الرقم التسلسلي: رقم واحد متصاعد لكل القيود والسندات (والمحذوف يحتفظ برقمه) ----
-async function nextNo() {
-  const [entries, deleted] = await Promise.all([allEntries(), allDeleted()]);
-  return [...entries, ...deleted].reduce((m, e) => Math.max(m, Number(e.no) || 0), 0) + 1;
+// ---- الرقم التسلسلي (sn): لكل عميل تسلسل خاص، وقيود الكمية منفصلة عن سندات الصرف (والمحذوف يحتفظ برقمه) ----
+// الحقل القديم no (تسلسل واحد للكل) لم يعد يُستخدم، ويُزال عند إعادة الترقيم.
+const snGroup = (r) => `${r.clientId}|${kindOf(r)}`;
+async function nextSn(clientId, kind) {
+  const [entries, deleted] = await Promise.all([entriesFor(clientId), allDeleted()]);
+  return [...entries, ...deleted].filter((e) => e.clientId === clientId && kindOf(e) === kind)
+    .reduce((m, e) => Math.max(m, Number(e.sn) || 0), 0) + 1;
 }
 /**
- * للمالك: يرقّم القيود القديمة بلا رقم حسب وقت تسجيلها، ويصلح الرقم المكرر
+ * للمالك: يرقّم القيود بلا رقم حسب وقت تسجيلها (داخل تسلسل العميل ونوعه)، ويصلح الرقم المكرر
  * (قيدان سُجّلا على جهازين في نفس الوقت): يبقى الأقدم، ويأخذ الآخر رقماً جديداً.
  */
 export async function ensureNumbers() {
@@ -287,16 +290,18 @@ export async function ensureNumbers() {
   const [entries, deleted] = await Promise.all([allEntries(), allDeleted()]);
   const all = [...entries.map((r) => ['entries', r]), ...deleted.map((r) => ['deleted', r])]
     .sort(([, a], [, b]) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-  let max = all.reduce((m, [, r]) => Math.max(m, Number(r.no) || 0), 0);
-  const seen = new Set(), fix = [];
+  const groups = new Map();
+  const g = (r) => { const k = snGroup(r); if (!groups.has(k)) groups.set(k, { max: 0, seen: new Set() }); return groups.get(k); };
+  for (const [, r] of all) g(r).max = Math.max(g(r).max, Number(r.sn) || 0);
+  const fix = [];
   for (const [col, r] of all) {
-    const n = Number(r.no) || 0;
-    if (n > 0 && !seen.has(n)) { seen.add(n); continue; }
+    const n = Number(r.sn) || 0, x = g(r);
+    if (n > 0 && !x.seen.has(n)) { x.seen.add(n); continue; }
     fix.push([col, r]);
   }
   if (!fix.length) return false;
   await write(['entries', 'deleted'], (tx) => {
-    for (const [col, r] of fix) { tx.objectStore(col).put({ ...r, no: ++max }); queue(tx, col, r.id); }
+    for (const [col, r] of fix) { const { no, ...rest } = r; tx.objectStore(col).put({ ...rest, sn: ++g(r).max }); queue(tx, col, r.id); }
   });
   return true;
 }
@@ -311,16 +316,16 @@ export async function addEntry({ clientId, kind, date, qty = 0, amount = 0, note
   const limit = dailyLimit();
   const sameDay = (await entriesFor(clientId)).filter((e) => e.date === date && kindOf(e) === kind).length;
   if (sameDay >= limit) throw new Error(`لا يمكن إضافة أكثر من ${limit} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.`);
-  const no = await nextNo();
+  const sn = await nextSn(clientId, kind);
   await write(['entries', 'clients'], (tx) => {
     const now = Date.now();
     const id = uuid();
-    tx.objectStore('entries').add({ id, no, clientId, kind, date, qty: Math.round(qty * 100) / 100,
+    tx.objectStore('entries').add({ id, sn, clientId, kind, date, qty: Math.round(qty * 100) / 100,
       amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
     queue(tx, 'entries', id);
     touchClient(tx, clientId, now);
   });
-  return no;
+  return sn;
 }
 
 /** حذف نهائي: لا يمكن استعادة القيد، ويبقى أثره في سجل الحذف. */
@@ -376,7 +381,7 @@ export async function makeSnapshot(only = null) {
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
           .map((e) => ({
-            id: e.id.toUpperCase(), ...(e.no ? { no: e.no } : {}), kind: kindOf(e),
+            id: e.id.toUpperCase(), ...(e.sn ? { sn: e.sn } : {}), kind: kindOf(e),
             date: iso(new Date(parseYmd(e.date).getTime() + 12 * 3600e3).getTime()), // منتصف النهار لتفادي انزياح المنطقة الزمنية
             quantity: e.qty,
             amountReceived: (e.amount / 100).toFixed(2).replace(/\.?0+$/, '') || '0',
@@ -386,7 +391,7 @@ export async function makeSnapshot(only = null) {
       })),
     // سجل القيود المحذوفة (حقل إضافي؛ تتجاهله النسخ الأقدم من التطبيق).
     deletedEntries: deleted.sort((a, b) => a.deletedAt - b.deletedAt).map((d) => ({
-      id: d.id.toUpperCase(), ...(d.no ? { no: d.no } : {}), kind: kindOf(d), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
+      id: d.id.toUpperCase(), ...(d.sn ? { sn: d.sn } : {}), kind: kindOf(d), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
       date: isoDate(d.date), quantity: d.qty, amountReceived: money2(d.amount), note: d.note,
       createdAt: iso(d.createdAt), deletedAt: iso(d.deletedAt), reason: d.reason || 'entry',
     })),
@@ -425,7 +430,7 @@ export async function restoreSnapshot(snapshot) {
       const id = String(d.id).toLowerCase();
       deletedIds.add(id);
       queue(tx, 'deleted', id);
-      ds.put({ id, ...(d.no ? { no: Number(d.no) } : {}), ...(d.kind ? { kind: d.kind } : {}), clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
+      ds.put({ id, ...(d.sn ? { sn: Number(d.sn) } : {}), ...(d.kind ? { kind: d.kind } : {}), clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
         qty: Number(d.quantity) || 0, amount: toMinor(Number(d.amountReceived) || 0), note: d.note ?? '',
         createdAt: Date.parse(d.createdAt) || 0, updatedAt: Date.parse(d.createdAt) || 0,
         deletedAt: Date.parse(d.deletedAt) || Date.now(), reason: d.reason || 'entry' });
@@ -440,7 +445,7 @@ export async function restoreSnapshot(snapshot) {
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;
         queue(tx, 'entries', String(e.id).toLowerCase());
-        es.put({ id: String(e.id).toLowerCase(), ...(e.no ? { no: Number(e.no) } : {}), ...(e.kind ? { kind: e.kind } : {}), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
+        es.put({ id: String(e.id).toLowerCase(), ...(e.sn ? { sn: Number(e.sn) } : {}), ...(e.kind ? { kind: e.kind } : {}), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });
       }
@@ -482,9 +487,11 @@ export async function mergeSnapshot(snapshot) {
       entryIds.add(eid); sigs.add(sig(rec)); newEntries.push(rec);
     }
   }
-  let max = (await nextNo()) - 1;
+  // ترقيم الجديد: يكمل تسلسل كل عميل ونوع
+  const max = new Map();
+  for (const e of [...entries, ...deleted]) max.set(snGroup(e), Math.max(max.get(snGroup(e)) || 0, Number(e.sn) || 0));
   newEntries.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-  for (const e of newEntries) e.no = ++max;
+  for (const e of newEntries) { const k = snGroup(e); max.set(k, (max.get(k) || 0) + 1); e.sn = max.get(k); }
   if (newClients.length || newEntries.length) {
     await write(['clients', 'entries'], (tx) => {
       for (const c of newClients) { tx.objectStore('clients').put(c); queue(tx, 'clients', c.id); }
@@ -495,8 +502,8 @@ export async function mergeSnapshot(snapshot) {
   const isNew = new Set(newClients.map((c) => c.id));
   const per = new Map();
   for (const e of newEntries) {
-    const r = per.get(e.clientId) || { name: names.get(e.clientId) || '—', isNew: isNew.has(e.clientId), qty: 0, amount: 0, n: 0, from: e.no, to: e.no };
-    r.n++; r.qty += e.qty; r.amount += e.amount; r.to = e.no; per.set(e.clientId, r);
+    const r = per.get(e.clientId) || { name: names.get(e.clientId) || '—', isNew: isNew.has(e.clientId), qty: 0, amount: 0, n: 0 };
+    r.n++; r.qty += e.qty; r.amount += e.amount; per.set(e.clientId, r);
   }
   for (const c of newClients) if (!per.has(c.id)) per.set(c.id, { name: c.name, isNew: true, qty: 0, amount: 0, n: 0 });
   const rows = [...per.values()].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
