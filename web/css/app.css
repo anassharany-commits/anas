@@ -246,8 +246,15 @@ body.home-mode .tabbar { display: none; }
 body.no-reports .tabbar a[data-tab="reports"],
 body.no-clients .tabbar a[data-tab="clients"] { display: none; }
 /* زرّا الإدخال: قيد جديد وسند استلام */
-.bottom-bar.two { display: flex; gap: 10px; justify-content: center; }
-.bottom-bar.two .btn { flex: 1; max-width: 340px; margin: 0; justify-content: center; }
+.bar-btns { display: flex; gap: 8px; justify-content: center; }
+.bar-btns .btn { flex: 1; max-width: 340px; margin: 0; justify-content: center; }
+/* رابطا الكشف الكامل تحت زرّي الإدخال في صفحة العميل */
+.bar-links { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
+.bar-links a { flex: 1; max-width: 340px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px;
+  border-radius: 10px; background: var(--fill); color: var(--accent); font-size: 14px; }
+.bar-links a:active { opacity: .75; }
+.page.with-bottom.with-links { padding-bottom: 136px; }
+.page.with-bottom.links-only { padding-bottom: 72px; }
 /* سند صرف: زر هادئ بجانب «قيد جديد» */
 .btn.success { background: var(--card); color: var(--text); font-weight: 500; box-shadow: inset 0 0 0 .5px var(--sep); }
 .btn.success .ic { color: var(--warning); }

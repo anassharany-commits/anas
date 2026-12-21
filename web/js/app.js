@@ -36,15 +36,15 @@ async function render() {
   await load();
   const r = route();
   // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
-  if ((['clients', 'c'].includes(r.name) && !can.clients) || (r.name === 'reports' && !can.reports)
+  if ((['clients', 'c', 'cq', 'cr'].includes(r.name) && !can.clients) || (r.name === 'reports' && !can.reports)
     || (['restore', 'users'].includes(r.name) && !can.manage)) { go('#/'); return; }
   document.body.classList.toggle('no-clients', !can.clients);
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
-  const views = { home: vHome, clients: vClients, c: vClient, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers };
+  const views = { home: vHome, clients: vClients, c: vClient, cq: (id) => vStatement(id, 'qty'), cr: (id) => vStatement(id, 'receipt'), reports: vReports, settings: vSettings, restore: vRestore, users: vUsers };
   view.innerHTML = (views[r.name] || vHome)(r.id);
   document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
-  const tab = { c: 'clients', restore: 'settings', users: 'settings' }[r.name] || r.name;
+  const tab = { c: 'clients', cq: 'clients', cr: 'clients', restore: 'settings', users: 'settings' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'clients') renderClientList();
@@ -86,13 +86,20 @@ function updateSyncBadges() {
 const empty = (ic, title, body, action = '') => `
   <div class="empty">${icon(ic, 44)}<h3>${title}</h3><p class="muted">${body}</p>${action}</div>`;
 
-/** شريط الإدخال السفلي: قيد جديد وسند صرف (حسب الصلاحية). id فارغ = يُختار العميل في النموذج. */
-const entryBar = (id = '') => {
+/**
+ * شريط الإدخال السفلي: قيد جديد وسند صرف (حسب الصلاحية). id فارغ = يُختار العميل في النموذج.
+ * links: في صفحة العميل يظهر تحت الزرين رابطا الكشف الكامل (كل القيود، كل السندات).
+ */
+const entryBar = (id = '', links = false) => {
   const btns = [
     can.addKind('qty') && `<button class="btn primary" data-act="newEntry" data-kind="qty" data-id="${esc(id)}">${icon('plus-circle', 20)} قيد جديد</button>`,
     can.addKind('receipt') && `<button class="btn success" data-act="newEntry" data-kind="receipt" data-id="${esc(id)}">${icon('cash', 20)} سند صرف</button>`,
   ].filter(Boolean);
-  return btns.length ? `<div class="bottom-bar two">${btns.join('')}</div>` : '';
+  const nav = links ? `<nav class="bar-links" aria-label="الكشف الكامل">
+      <a href="#/cq/${encodeURIComponent(id)}">${icon('box', 16)} كل قيود الكمية</a>
+      <a href="#/cr/${encodeURIComponent(id)}">${icon('cash', 16)} كل سندات الصرف</a></nav>` : '';
+  if (!btns.length && !nav) return '';
+  return `<div class="bottom-bar">${btns.length ? `<div class="bar-btns">${btns.join('')}</div>` : ''}${nav}</div>`;
 };
 const hasEntryBar = () => can.addKind('qty') || can.addKind('receipt');
 
@@ -230,7 +237,7 @@ function vClient(id) {
     back: ['#/clients', 'العملاء'], title: c.name,
     actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
   }) + `
-  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
+  <div class="page with-bottom ${hasEntryBar() ? 'with-links' : 'links-only'}">
     ${can.manage ? requestBanner(c) : ''}
     ${seg('tab', [['qty', 'قيود الكمية'], ['receipt', 'سندات الصرف']])}
     ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك بيانات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>
@@ -239,6 +246,45 @@ function vClient(id) {
     ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:500">${icon('chart', 20)} تقرير العميل</a>` : ''}
     ${since ? '' : seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
     ${sections || empty(isQty ? 'box' : 'cash', `لا توجد ${isQty ? 'قيود كمية' : 'سندات صرف'} في هذه الفترة`, hasEntryBar() ? 'سجّل من الأزرار بالأسفل' : '')}
+  </div>
+  ${entryBar(c.id, true)}`;
+}
+
+/** الكشف الكامل لعميل: كل قيود الكمية أو كل سندات الصرف، من الأقدم، مع المجموع التراكمي ومجموع كل شهر. */
+function vStatement(id, kind) {
+  const c = data.byId.get(id);
+  if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
+  const isQty = kind === 'qty', since = acct.viewSince();
+  const val = (e) => (isQty ? Number(e.qty) || 0 : e.amount || 0);
+  const fmt = (v) => (isQty ? num(Math.round(v * 100) / 100) : money(v));
+  const es = data.entries.filter((e) => e.clientId === id && db.kindOf(e) === kind && (!since || e.date >= since))
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.sn || 0) - (b.sn || 0) || a.createdAt - b.createdAt);
+  const total = es.reduce((s, e) => s + val(e), 0);
+  const months = new Map();
+  let run = 0;
+  for (const e of es) {
+    const k = e.date.slice(0, 7);
+    if (!months.has(k)) months.set(k, { items: [], sum: 0 });
+    run += val(e); months.get(k).items.push({ e, run }); months.get(k).sum += val(e);
+  }
+  const monthName = (k) => fmtDate(`${k}-01`, { month: 'long', year: 'numeric' });
+  const sections = [...months].reverse().map(([k, m]) => `
+    <div class="sec-head"><span>${monthName(k)}</span><b class="mono">${fmt(m.sum)}</b></div>
+    <div class="group">${[...m.items].reverse().map(({ e, run: r }) => `
+      <button class="row" data-act="viewEntry" data-id="${e.id}">
+        <span class="grow"><span class="title">${fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}${noTag(e)}</span>
+          <span class="muted xs">المجموع حتى هنا ${fmt(r)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
+        <b class="mono">${fmt(val(e))}</b>
+      </button>`).join('')}</div>`).join('');
+  const what = isQty ? 'قيود الكمية' : 'سندات الصرف';
+  return navBar({ back: [`#/c/${encodeURIComponent(id)}`, c.name], title: what }) + `
+  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
+    <p class="foot" style="margin-top:0">${esc(c.name)}${since ? ` · آخر ${num(acct.RECENT_DAYS)} يوماً حسب صلاحيتك` : ''}</p>
+    <div class="kpis">
+      <div class="stat"><span class="muted sm">${isQty ? 'إجمالي الكمية' : 'إجمالي الصرف'}</span><b class="mono big">${fmt(total)}</b></div>
+      <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isQty ? 'قيد' : 'سند'}</b></div>
+    </div>
+    ${sections || empty(isQty ? 'box' : 'cash', `لا توجد ${what} لهذا العميل`, '')}
   </div>
   ${entryBar(c.id)}`;
 }
