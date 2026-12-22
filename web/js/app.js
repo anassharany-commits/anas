@@ -215,22 +215,24 @@ function homeClients() {
       `<button class="btn primary" data-act="newClient">${icon('plus', 18)} إضافة عميل</button>`)
       : empty('users', 'لا يوجد عملاء بعد', 'يظهر هنا العملاء الذين يضيفهم صاحب الدفتر.');
   }
-  const since = acct.viewSince();   // من يضيف فقط يرى آخر 30 يوماً، فلا يُعرض له رصيد ناقص
-  const net = new Map(), last = new Map();
+  const since = acct.viewSince();   // من يضيف فقط يرى آخر 30 يوماً، فلا يُعرض له رصيد أو كمية ناقصة
+  const net = new Map(), qty = new Map(), last = new Map();
   for (const e of data.entries) {
     if (since && e.date < since) continue;
     net.set(e.clientId, (net.get(e.clientId) || 0) + (rep.isCredit(e) ? e.amount : -e.amount));
+    qty.set(e.clientId, (qty.get(e.clientId) || 0) + e.qty);
     const l = last.get(e.clientId);
     if (!l || e.date > l.date || (e.date === l.date && e.createdAt > l.createdAt)) last.set(e.clientId, e);
   }
   const list = [...data.clients].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-  return `<div class="sec-head home-head"><span>العملاء (${num(list.length)})</span>${since ? '' : '<span>الرصيد</span>'}</div>
+  return `<div class="sec-head home-head${since ? '' : ' cols'}"><span>العملاء (${num(list.length)})</span>${since ? '' : '<span>الكمية</span><span>الرصيد</span>'}</div>
     <div class="client-cards">${list.map((c, i) => {
     const l = last.get(c.id), n = net.get(c.id) || 0;
-    return `<a class="client-card" href="#/c/${encodeURIComponent(c.id)}">
+    return `<a class="client-card${since ? '' : ' cols'}" href="#/c/${encodeURIComponent(c.id)}">
         <span class="client-no mono">${num(i + 1)}</span>
         <span class="title">${esc(c.name)}</span>
-        ${since ? '<span></span>' : `<b class="mono ${balTone(n)}">${balText(n)}</b>`}
+        ${since ? '' : `<span class="client-qty"><small>الكمية</small> <b class="mono">${num(Math.round((qty.get(c.id) || 0) * 100) / 100)}</b></span>
+        <b class="client-bal mono ${balTone(n)}">${balText(n)}</b>`}
         <span class="muted xs client-last">${l ? `آخر حركة: ${TYPE[db.kindOf(l)]} ${valueText(l)} · ${fmtDate(l.date, { day: 'numeric', month: 'short' })}` : 'لا توجد حركات'}</span>
       </a>`;
   }).join('')}</div>`;
