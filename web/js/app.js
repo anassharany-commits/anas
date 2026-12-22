@@ -193,9 +193,8 @@ function vHome() {
   const now = new Date();
   const first = (acct.current()?.name || '').trim().split(/\s+/)[0];
   const greet = now.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
-  const add = can.addEntry && data.clients.length > 0;
   return `
-  <div class="home ${add ? 'with-fab' : ''}">
+  <div class="home">
     <header class="home-top">
       ${syncBadge()}
       <nav class="quick-bar" aria-label="الوصول السريع">${homeShortcuts()}</nav>
@@ -204,8 +203,7 @@ function vHome() {
     <p class="home-date">${esc(fmtDate(today(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     ${ledgerBanner()}
     ${homeClients()}
-  </div>
-  ${add ? `<div class="fab-wrap"><button class="fab" data-act="quickEntry">${icon('plus', 22)} قيد جديد</button></div>` : ''}`;
+  </div>`;
 }
 
 /** قائمة العملاء في الرئيسية: بطاقة مرقّمة لكل عميل، فيها رصيده وآخر حركة له. */
@@ -235,52 +233,6 @@ function homeClients() {
         <span class="muted xs client-last">${l ? `آخر حركة: ${TYPE[db.kindOf(l)]} ${valueText(l)} · ${fmtDate(l.date, { day: 'numeric', month: 'short' })}` : 'لا توجد حركات'}</span>
       </a>`;
   }).join('')}</div>`;
-}
-
-/** إدخال سريع من الرئيسية: العميل، له أو عليه، المبلغ، والبيان. «عليه» يُسجَّل سند صرف. */
-function quickEntry() {
-  if (!can.addKind('receipt')) { entryForm(null, 'qty'); return; }   // صلاحيته قيود الكمية فقط
-  const { min, max, now } = db.entryDateRange();
-  const clients = [...data.clients].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-  sheet(`<form class="form" novalidate>
-    <div class="sheet-nav center-title"><b>قيد جديد</b></div>
-    <div class="group"><label class="field"><span>العميل</span><select name="client">
-      <option value="">اختر العميل…</option>${clients.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label></div>
-    <div class="type-pick" role="radiogroup" aria-label="نوع العملية">
-      <label class="credit"><input type="radio" name="kind" value="credit"><span><b>له</b><small>يزيد رصيد العميل</small></span></label>
-      <label class="debit"><input type="radio" name="kind" value="receipt"><span><b>عليه</b><small>سند صرف على العميل</small></span></label>
-    </div>
-    <div class="group">
-      <label class="field"><span>المبلغ (${esc(curName())})</span><input name="amount" inputmode="decimal" placeholder="0" autocomplete="off"></label>
-      <label class="field"><span>البيان</span><input name="note" class="text" placeholder="اختياري" autocomplete="off"></label>
-      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(now)}</b></button>
-      <div class="cal" data-cal hidden></div><input name="date" type="hidden" value="${now}">
-    </div>
-    <p class="foot">بعد الحفظ لا يمكن تعديل القيد، ويحذفه صاحب الدفتر فقط.</p>
-    <p class="err" role="alert" hidden></p>
-    <div class="form-actions"><button type="submit" class="btn primary" data-save>حفظ القيد</button><button type="button" class="btn" data-close>إلغاء</button></div>
-  </form>`, (w, close) => {
-    const f = $('form', w), err = $('.err', w), save = $('[data-save]', w), cal = $('[data-cal]', w);
-    $('[data-close]', w).onclick = close;
-    mountCalendar(cal, f.date, min, max);
-    $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
-    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; });
-    f.oninput = () => { err.hidden = true; };
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      if (save.disabled) return;
-      const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
-      const kind = f.elements.kind.value, amount = parseNumber(f.amount.value);
-      if (!f.client.value) return fail('اختر العميل.', f.client);
-      if (!kind) return fail('اختر نوع العملية: له أو عليه.');
-      if (!f.amount.value.trim() || amount == null || !Number.isFinite(amount) || Math.round(amount * 100) <= 0) return fail('اكتب مبلغاً أكبر من صفر.', f.amount);
-      save.disabled = true;
-      try { await db.addEntry({ clientId: f.client.value, kind, date: f.date.value, amount, note: f.note.value, by: acct.current()?.email || '' }); }
-      catch (ex) { save.disabled = false; return fail(ex.message); }
-      close();
-      toast(`حُفظ: ${TYPE[kind]} ${money(Math.round(amount * 100))} — ${data.byId.get(f.client.value)?.name || ''}`, 'ok');
-    };
-  });
 }
 
 // ---------------------------------------------------------------- صفحة العميل
@@ -321,7 +273,7 @@ function vClient(id) {
 
   return navBar({
     back: ['#/clients', 'العملاء'], title: c.name,
-    actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
+    actions: can.manage || can.addKind('credit') ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
   }) + `
   <div class="page with-bottom ${hasEntryBar() ? 'with-links' : 'links-only'}">
     ${can.manage ? requestBanner(c) : ''}
@@ -409,7 +361,7 @@ function deletedIn(scope, from, to) {
     .sort((a, b) => b.deletedAt - a.deletedAt);
 }
 /** الرقم التسلسلي للقيد أو السند. */
-const noTag = (e) => (e.sn ? ` <span class="entry-no">#${num(e.sn)}</span>` : '');
+const noTag = (e) => (e.sn ? ` <span class="entry-no">#${num(e.sn)}</span>` : '') + (e.edits?.length ? ' <span class="entry-no">معدّل</span>' : '');
 const deletedName = (d) => data.byId.get(d.clientId)?.name || d.clientName || '—';
 
 function deletedSection(dels, scope) {
@@ -493,7 +445,7 @@ function vReports(fixedId) {
     return head + `<div class="page">${empty('chart', 'لا توجد قيود مسجلة بعد',
       'عند تسجيل أول قيد تظهر هنا الإجماليات والرسم البياني وجدول العمليات. يمكنك الآن مشاهدة شكل التقرير ببيانات تجريبية لا تُحفظ في دفترك.',
       `<button class="btn primary" data-act="demoOn">${icon('eye', 20)} معاينة ببيانات تجريبية</button>
-       ${can.addEntry ? '<a class="btn-link" href="#/">تسجيل أول قيد</a>' : ''}`)}</div>`;
+       ${can.addEntry ? '<a class="btn-link" href="#/clients">تسجيل أول قيد</a>' : ''}`)}</div>`;
   }
   const r = reportData(es);
   const { list, cur, prev, unit, custom, daily } = r;
@@ -825,7 +777,7 @@ function vUsers() {
     <button class="btn primary wide" data-act="addUser" style="margin-top:12px">${icon('plus', 18)} إضافة مستخدم</button>
     <div class="sec-head"><span>الصلاحيات المتاحة</span></div>
     <div class="group">${Object.values(acct.CAPS).map(([l, h]) => `<div class="row"><span class="grow"><b>${esc(l)}</b><span class="muted xs">${esc(h)}</span></span></div>`).join('')}</div>
-    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. تعديل العملاء وحذفهم وحذف القيود والنسخ الاحتياطي لك وحدك. الصلاحيات والتواريخ المسموحة محمية في الخادم أيضاً، أما الحد اليومي فيطبّقه التطبيق.</p>
+    <p class="foot">تختار لكل مستخدم صلاحية واحدة أو أكثر أو كلها. يدخل المستخدم المضاف إلى التطبيق بحساب Google الخاص به (بنفس البريد الذي أضفته)، فيظهر له دفترك في الرئيسية. ويعدّل المستخدم ما سجّله بنفسه فقط. تعديل العملاء وحذفهم وحذف القيود والنسخ الاحتياطي لك وحدك. الصلاحيات والتواريخ المسموحة محمية في الخادم أيضاً، أما الحد اليومي فيطبّقه التطبيق.</p>
   </div>`;
 }
 
@@ -1096,7 +1048,19 @@ function sheet(html, mount) {
   wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
   document.body.appendChild(wrap);
   requestAnimationFrame(() => wrap.classList.add('open'));
-  const close = () => { wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 250); };
+  // لوحة مفاتيح الآيفون تغطي أسفل الشاشة: نحصر النافذة في الجزء الظاهر لتبقى أزرارها فوق اللوحة.
+  const vv = window.visualViewport;
+  const fit = () => {
+    const kb = vv.scale === 1 && window.innerHeight - vv.height > 100;
+    wrap.style.top = kb ? `${vv.offsetTop}px` : '';
+    wrap.style.bottom = kb ? 'auto' : '';
+    wrap.style.height = kb ? `${vv.height}px` : '';
+  };
+  if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
+  const close = () => {
+    vv?.removeEventListener('resize', fit); vv?.removeEventListener('scroll', fit);
+    wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 250);
+  };
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
   mount?.(wrap, close);
   return close;
@@ -1213,6 +1177,7 @@ function mountCalendar(box, input, min, max = '9999-12-31') {
 const KIND_UI = {
   qty: { title: 'قيد جديد', save: 'حفظ القيد', saved: 'حُفظ القيد', unit: 'قيد', one: 'قيد سابق', two: 'قيدان سابقان', many: 'قيود سابقة', ic: 'box' },
   receipt: { title: 'سند صرف', save: 'حفظ السند', saved: 'حُفظ سند الصرف', unit: 'سند', one: 'سند سابق', two: 'سندان سابقان', many: 'سندات سابقة', ic: 'cash' },
+  credit: { title: 'مبلغ «له»', save: 'حفظ القيد', saved: 'حُفظ قيد «له»', unit: 'قيد', one: 'قيد سابق', two: 'قيدان سابقان', many: 'قيود سابقة', ic: 'cash' },
 };
 /** «قيدين» / «3 قيود» / «12 قيداً» ونحوها. */
 const countOf = (n, kind) => {
@@ -1239,13 +1204,13 @@ function entryForm(client, kind = 'qty') {
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group" data-values></div>
-    <button type="button" class="btn add-value" data-add>${icon('plus', 18)} ${kind === 'qty' ? 'إضافة كمية' : 'إضافة مبلغ'}</button>
     <p class="foot">كل ${kind === 'qty' ? 'كمية' : 'مبلغ'} تُحفظ ${kind === 'qty' ? 'كقيد مستقل' : 'كسند مستقل'} بنفس التاريخ والملاحظة.</p>
     <div class="sec-head"><span>ملاحظات</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل ${K.unit === 'قيد' ? 'القيد' : 'السند'}، ويمكن حذفه فقط. التاريخ المسموح: ${esc(db.dateRuleText())}.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.` : ''}</p>
+    <p class="foot">يمكن تعديل ${K.unit === 'قيد' ? 'القيد' : 'السند'} بعد الحفظ، ويحذفه صاحب الدفتر فقط. التاريخ المسموح: ${esc(db.dateRuleText())}.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${kind === 'qty' ? 'قيود' : 'سندات'} للعميل في اليوم.` : ''}</p>
     <p class="err" hidden></p>
     <div class="form-actions">
+      <button type="button" class="btn add-value" data-add>${icon('plus', 18)} ${kind === 'qty' ? 'إضافة كمية' : 'إضافة مبلغ'}</button>
       <button type="submit" class="btn primary" data-save>${K.save}</button>
       <button type="button" class="btn" data-close>إلغاء</button>
     </div></form>`, (w, close) => {
@@ -1274,7 +1239,9 @@ function entryForm(client, kind = 'qty') {
       vals.append(row);
       row.querySelector('[data-remove]')?.addEventListener('click', () => { row.remove(); renumber(); err.hidden = true; });
       renumber();
-      if (focus) row.querySelector('input').focus();
+      if (!focus) return;
+      row.querySelector('input').focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });   // فوق الأزرار الثابتة أسفل النموذج
     };
     addBtn.onclick = () => { if (vals.children.length < remaining()) addRow(); };
     // تنبيه إذا لم يكن التاريخ اليوم
@@ -1357,10 +1324,15 @@ function entryView(client, entry) {
       <div class="row"><span class="grow">وقت التسجيل</span><span class="muted xs">${fmtDateTime(entry.createdAt)}</span></div>
       ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
-    <p class="foot">${icon('lock', 14)} ${what} مقفل ولا يمكن تعديله.</p>
+    ${entry.edits?.length ? `<div class="sec-head"><span>سجل التعديلات (${num(entry.edits.length)})</span></div>
+    <div class="group">${[...entry.edits].reverse().map((x) => `<div class="row"><span class="grow">كان ${receipt ? money(x.amount) : num(x.qty)} · ${fmtDate(x.date)}${x.note ? ` · ${esc(x.note)}` : ''}
+      <span class="muted xs">عُدّل ${fmtDateTime(x.at)}${x.by ? ` · <bdi>${esc(x.by)}</bdi>` : ''}</span></span></div>`).join('')}</div>` : ''}
+    ${can.editEntry(entry, db.kindOf(entry)) ? `<div class="group"><button type="button" class="row tone-accent" data-edit>${icon('edit', 18)}<span class="grow">تعديل ${what}</span></button></div>`
+    : `<p class="foot">${icon('lock', 14)} يعدّله صاحب الدفتر أو من سجّله.</p>`}
     ${can.manage ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف ${what} نهائياً</span></button></div>` : ''}
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
+    if ($('[data-edit]', w)) $('[data-edit]', w).onclick = () => { close(); editForm(client, data.entries.find((x) => x.id === entry.id) || entry); };
     if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
       const ok = await confirmBox(`حذف ${what} نهائياً؟`,
         `⚠️ لا يمكن استعادة ${receipt && !credit ? 'هذا السند' : 'هذا القيد'} بعد حذفه.\n${fmtDate(entry.date)} · ${receipt ? `المبلغ ${money(entry.amount)}` : `الكمية ${num(entry.qty)}`}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
@@ -1368,6 +1340,44 @@ function entryView(client, entry) {
       await db.deleteEntry(entry);
       close();
       toast(`حُذف ${what} نهائياً`);
+    };
+  });
+}
+/** تعديل قيد أو سند: التاريخ والقيمة والملاحظة. القيم السابقة تبقى في سجل التعديلات. */
+function editForm(client, entry) {
+  const kind = db.kindOf(entry), qty = kind === 'qty', what = kind === 'receipt' ? 'السند' : 'القيد';
+  const { min, max } = db.entryDateRange();
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>تعديل ${what}${entry.sn ? ` رقم ${num(entry.sn)}` : ''} — ${esc(client?.name || '')}</b></div>
+    <div class="group">
+      <label class="field"><span>${qty ? 'الكمية' : `المبلغ (${esc(curName())})`}</span><input name="value" inputmode="decimal" autocomplete="off" value="${qty ? entry.qty : entry.amount / 100}"></label>
+      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(entry.date)}</b></button>
+      <div class="cal" data-cal hidden></div><input name="date" type="hidden" value="${entry.date}">
+    </div>
+    <div class="sec-head"><span>ملاحظات</span></div>
+    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري">${esc(entry.note || '')}</textarea></label></div>
+    <p class="foot">تبقى القيم السابقة ظاهرة في سجل التعديلات.</p>
+    <p class="err" role="alert" hidden></p>
+    <div class="form-actions"><button type="submit" class="btn primary" data-save>حفظ التعديل</button><button type="button" class="btn" data-close>إلغاء</button></div>
+  </form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w), save = $('[data-save]', w), cal = $('[data-cal]', w);
+    $('[data-close]', w).onclick = close;
+    mountCalendar(cal, f.date, min, max);
+    $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
+    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; });
+    f.oninput = () => { err.hidden = true; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      const fail = (m) => { err.textContent = m; err.hidden = false; };
+      const v = parseNumber(f.value.value);
+      if (!f.value.value.trim() || v == null || !Number.isFinite(v) || v <= 0) { f.value.focus(); return fail(`${qty ? 'الكمية يجب أن تكون أكبر' : 'المبلغ يجب أن يكون أكبر'} من صفر.`); }
+      save.disabled = true;
+      try {
+        const changed = await db.updateEntry(entry.id, { date: f.date.value, ...(qty ? { qty: v } : { amount: v }), note: f.note.value });
+        close();
+        toast(changed ? `عُدّل ${what}` : 'لم يتغير شيء', changed ? 'ok' : '');
+      } catch (ex) { save.disabled = false; fail(ex.message); }
     };
   });
 }
@@ -1607,7 +1617,6 @@ const actions = {
   }))),
   seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); },
   newEntry: (el) => entryForm(el.dataset.id ? data.byId.get(el.dataset.id) : null, el.dataset.kind || 'qty'),
-  quickEntry: () => quickEntry(),
   ledgerMenu: () => actionMenu([
     ...(shared() ? [{ label: 'دفتري', icon: 'user', run: () => switchLedger('') }] : []),
     ...cloud.sharedCached().filter((x) => x.id !== shared()?.id).map((x) => ({ label: `دفتر ${x.ownerName || x.ownerEmail}`, icon: 'book', run: () => switchLedger(x.id) })),
@@ -1616,7 +1625,8 @@ const actions = {
   clientMenu: (el) => {
     const c = data.byId.get(el.dataset.id);
     const r = c.lockReq;
-    const items = !r ? [
+    const credit = can.addKind('credit') ? [{ label: 'إضافة مبلغ «له»', icon: 'plus', run: () => entryForm(c, 'credit') }] : [];
+    const items = !can.manage ? [] : !r ? [
       { label: 'طلب تعديل البيانات', icon: 'edit', run: () => requestChange(c, 'edit') },
       { label: 'طلب حذف العميل', icon: 'trash', danger: true, run: () => requestChange(c, 'delete') },
     ] : [
@@ -1625,7 +1635,7 @@ const actions = {
         : { label: 'حذف العميل نهائياً', icon: 'trash', danger: true, run: () => deleteClientNow(c) }] : []),
       { label: `إلغاء طلب ${r.type === 'edit' ? 'التعديل' : 'الحذف'}`, icon: 'x', run: () => cancelChange(c) },
     ];
-    actionMenu(items);
+    actionMenu([...credit, ...items]);
   },
   reqEdit: (el) => clientForm(data.byId.get(el.dataset.id)),
   reqDelete: (el) => deleteClientNow(data.byId.get(el.dataset.id)),
@@ -1801,6 +1811,7 @@ async function boot() {
   cloud.start({
     revoked: (msg) => { acct.setLedger(null); toast(msg, 'bad'); setTimeout(() => { location.hash = '#/'; location.reload(); }, 2500); },
     roleChanged: () => render(),
+    editRejected: () => toast('لم يقبل الخادم التعديل، وعاد القيد كما كان', 'bad'),
   });
   if (cloud.configured() && navigator.onLine) cloud.sharedWithMe().then(() => { if (route().name === 'home' || route().name === 'settings') render(); }).catch(() => {});
   db.onChange(() => render());

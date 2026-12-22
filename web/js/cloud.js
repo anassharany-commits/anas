@@ -165,6 +165,7 @@ const toWrite = (L, { col, id, rec }, precondition) => ({
   updateTransforms: [{ fieldPath: 'syncAt', setToServerValue: 'REQUEST_TIME' }],
   ...(precondition ? { currentDocument: precondition } : {}),
 });
+const EDIT_FIELDS = ['date', 'qty', 'amount', 'note', 'updatedAt', 'edits'];   // ما تسمح قواعد الخادم للمستخدم بتعديله
 const stripLocal = ({ id, ...rest }) => rest;
 
 // ما رفضه الخادم من إضافات المستخدم المضاف (تغيّرت صلاحيته): يبقى على جهازه، ولا يوقف رفع غيره،
@@ -182,7 +183,7 @@ async function push(L) {
       await db.outboxDone(items);
       continue;
     }
-    // المستخدم المضاف: يرفع الجديد فقط (القيود، والعملاء إن كان مسموحاً له)، كل واحد مرة واحدة (إنشاء لا تعديل).
+    // المستخدم المضاف: يرفع الجديد (القيود، والعملاء إن كان مسموحاً له) مرة واحدة، وتعديلات ما سجّله بنفسه.
     const rej = rejected();
     const reject = (it) => { if (!rej.some((r) => r.col === it.col && r.id === it.id)) rej.push({ col: it.col, id: it.id }); };
     for (const it of items) {
@@ -190,9 +191,25 @@ async function push(L) {
       const clientRejected = it.col === 'entries' && rej.some((r) => r.col === 'clients' && r.id === it.rec?.clientId);
       const allowed = isNew && !clientRejected
         && (it.col === 'entries' ? acct.can.addKind(db.kindOf(it.rec)) : acct.can.addClient);
+      // قيد معدّل موجود على الخادم: تُرفع حقول التعديل فقط. وإن رُفض التعديل تعود نسخة الخادم إلى الجهاز.
+      const server = it.col === 'entries' && it.rec?.edits?.length ? await call(`/ledgers/${L}/entries/${it.id}`) : null;
+      if (server) {
+        let ok = false;
+        if (allowed) {
+          try { await commit([{ ...toWrite(L, it, { exists: true }), updateMask: { fieldPaths: EDIT_FIELDS } }]); ok = true; }
+          catch (e) { if (!['FAILED_PRECONDITION', 'NOT_FOUND', 'PERMISSION_DENIED'].includes(e.code)) { setRejected(rej); throw e; } }
+        }
+        await db.outboxDone([it]);
+        if (!ok) { await db.applyRemote('entries', [docData(server)]); onEditRejected?.(); }
+        continue;
+      }
       if (isNew && !allowed) reject(it);
       else if (allowed) {
-        try { await commit([toWrite(L, it, { exists: false })]); }
+        try {
+          await commit([toWrite(L, it, { exists: false })]);
+          const i = rej.findIndex((r) => r.col === it.col && r.id === it.id);   // رُفض سابقاً ثم قُبل بعد تعديله
+          if (i >= 0) rej.splice(i, 1);
+        }
         catch (e) {
           if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'PERMISSION_DENIED'].includes(e.code)) { setRejected(rej); throw e; }
           // ربما رُفع سابقاً وانقطع الرد: إن كان موجوداً فقد تم. وإلا فالخادم رفضه.
@@ -264,7 +281,7 @@ async function checkMembership() {
 }
 
 // ---------------------------------------------------------------- المنسّق
-let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null;
+let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null, onEditRejected = null;
 
 export async function syncNow() {
   if (!configured() || !acct.current()) return;
@@ -292,9 +309,9 @@ export async function syncNow() {
 }
 export function schedule(ms = 1500) { clearTimeout(timer); timer = setTimeout(syncNow, ms); }
 
-export function start({ revoked, roleChanged } = {}) {
+export function start({ revoked, roleChanged, editRejected } = {}) {
   if (!configured()) return;
-  onRevoked = revoked; onRoleChange = roleChanged;
+  onRevoked = revoked; onRoleChange = roleChanged; onEditRejected = editRejected;
   db.onChange((remote) => { if (!remote) schedule(); });
   setInterval(() => { if (document.visibilityState === 'visible' || settings.notify) syncNow(); }, 60_000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(300); });

@@ -260,7 +260,6 @@ export async function deleteClient(id) {
 }
 // ---- القيود ----
 
-/** القيد بعد إنشائه لا يُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
 /** التواريخ المسموحة للقيد الجديد: أمس، اليوم، غداً. */
 /** التواريخ المسموحة حسب صلاحية المستخدم: المالك أي تاريخ، والمستخدم المضاف ما حدده له المالك. */
 export function entryDateRange(base = new Date()) {
@@ -286,6 +285,8 @@ const baseKind = (e) => (e.kind || (e.qty > 0 ? 'qty' : 'receipt'));
  */
 export const kindOf = (e) => (e.dir === 'credit' ? 'credit' : baseKind(e));
 const dirOf = (e) => (e.dir === 'credit' ? { dir: 'credit' } : {});
+/** سجل التعديلات في النسخة الاحتياطية (بلا بريد من عدّل، فقد تُرسل النسخة إلى غيره). */
+const editsOf = (e) => (Array.isArray(e.edits) && e.edits.length ? { edits: e.edits.map(({ by, ...r }) => r) } : {});
 
 // ---- الرقم التسلسلي (sn): لكل عميل تسلسل خاص، وقيود الكمية منفصلة عن سندات الصرف (والمحذوف يحتفظ برقمه) ----
 // الحقل القديم no (تسلسل واحد للكل) لم يعد يُستخدم، ويُزال عند إعادة الترقيم.
@@ -340,6 +341,38 @@ export async function addEntry({ clientId, kind, date, qty = 0, amount = 0, note
     touchClient(tx, clientId, now);
   });
   return sn;
+}
+
+/**
+ * تعديل التاريخ والقيمة والملاحظة (النوع والعميل والرقم التسلسلي ثابتة).
+ * القيم السابقة تُحفظ في edits: [{at, by, date, qty, amount, note}] فيبقى أثر كل تعديل. يرجع false إن لم يتغير شيء.
+ */
+export async function updateEntry(id, { date, qty = 0, amount = 0, note = '' }) {
+  const cur = await getEntry(id);
+  if (!cur) throw new Error('هذا القيد لم يعد موجوداً.');
+  const kind = kindOf(cur);
+  if (!can.editEntry(cur, kind)) throw new Error(NO_PERMISSION);
+  const next = { date, qty: kind === 'qty' ? Math.round(Number(qty) * 100) / 100 : 0, amount: kind === 'qty' ? 0 : toMinor(amount), note: note.trim() };
+  if (kind === 'qty' ? !(next.qty > 0) : !(next.amount > 0)) throw new Error(`${kind === 'qty' ? 'الكمية يجب أن تكون' : 'المبلغ يجب أن يكون'} أكبر من صفر.`);
+  if (date !== cur.date) {   // التاريخ القديم يبقى مقبولاً، والجديد ضمن المسموح للمستخدم وحده اليومي
+    const { min, max } = entryDateRange();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date < min || date > max) throw new Error(`التاريخ المسموح لك: ${dateRuleText()}.`);
+    const sameDay = (await entriesFor(cur.clientId)).filter((e) => e.id !== id && e.date === date && kindOf(e) === kind).length;
+    if (sameDay >= dailyLimit()) throw new Error(`وصل العميل للحد اليومي (${dailyLimit()}) في هذا التاريخ.`);
+  }
+  if (Object.keys(next).every((k) => next[k] === (cur[k] ?? ''))) return false;
+  await write(['entries', 'clients'], (tx) => {
+    const now = Date.now(), s = tx.objectStore('entries');
+    s.get(id).onsuccess = (ev) => {
+      const e = ev.target.result;
+      if (!e) return;   // حُذف في هذه اللحظة
+      const old = { at: now, by: current()?.email || '', date: e.date, qty: e.qty, amount: e.amount, note: e.note || '' };
+      s.put({ ...e, ...next, updatedAt: now, edits: [...(e.edits || []), old] });
+      queue(tx, 'entries', id);
+      touchClient(tx, e.clientId, now);
+    };
+  });
+  return true;
 }
 
 /** حذف نهائي: لا يمكن استعادة القيد، ويبقى أثره في سجل الحذف. */
@@ -399,7 +432,7 @@ export async function makeSnapshot(only = null) {
             date: iso(new Date(parseYmd(e.date).getTime() + 12 * 3600e3).getTime()), // منتصف النهار لتفادي انزياح المنطقة الزمنية
             quantity: e.qty,
             amountReceived: (e.amount / 100).toFixed(2).replace(/\.?0+$/, '') || '0',
-            note: e.note,
+            note: e.note, ...editsOf(e),
             createdAt: iso(e.createdAt), updatedAt: iso(e.updatedAt),
           })),
       })),
@@ -459,7 +492,7 @@ export async function restoreSnapshot(snapshot) {
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;
         queue(tx, 'entries', String(e.id).toLowerCase());
-        es.put({ id: String(e.id).toLowerCase(), ...(e.sn ? { sn: Number(e.sn) } : {}), ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
+        es.put({ id: String(e.id).toLowerCase(), ...(e.sn ? { sn: Number(e.sn) } : {}), ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), ...editsOf(e), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });
       }
@@ -494,7 +527,7 @@ export async function mergeSnapshot(snapshot) {
     }
     for (const e of c.entries ?? []) {
       const eid = String(e.id).toLowerCase();
-      const rec = { id: eid, ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), clientId: target.id, date: ymd(new Date(Date.parse(e.date))),
+      const rec = { id: eid, ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), ...editsOf(e), clientId: target.id, date: ymd(new Date(Date.parse(e.date))),
         qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
         createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() };
       if (entryIds.has(eid) || deletedIds.has(eid) || sigs.has(sig(rec))) { skipped++; continue; }

@@ -113,7 +113,7 @@ h1, h3 { margin: 0; }
 /* النوافذ المنبثقة */
 .sheet-wrap { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0); display: flex; align-items: flex-end; justify-content: center; transition: background .25s; }
 .sheet-wrap.open { background: rgba(0, 0, 0, .4); }
-.sheet { background: var(--bg); width: 100%; max-width: 720px; max-height: 92vh; overflow-y: auto; border-radius: 14px 14px 0 0;
+.sheet { background: var(--bg); width: 100%; max-width: 720px; max-height: 92%; overflow-y: auto; border-radius: 14px 14px 0 0;
   padding: 0 16px calc(16px + var(--safe-bottom)); transform: translateY(100%); transition: transform .25s ease-out; }
 .sheet-wrap.open .sheet { transform: none; }
 .sheet-nav { display: flex; justify-content: space-between; align-items: center; padding: 8px 0 12px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
@@ -196,7 +196,7 @@ body.pin-locked .tabbar { visibility: hidden; }
 
 /* نموذج القيد: الأزرار في الأسفل + تنبيه قيود اليوم */
 .sheet-nav.center-title { justify-content: center; }
-.form-actions { position: sticky; bottom: 0; display: flex; gap: 10px; padding: 12px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--bg); }
+.form-actions { position: sticky; bottom: calc(-16px - var(--safe-bottom)); z-index: 1; display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 0 calc(8px + env(safe-area-inset-bottom)); background: var(--bg); }
 .form-actions .btn { flex: 1; justify-content: center; }
 .form-actions .btn:not(.primary) { background: var(--fill); color: var(--text); }
 .day-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); margin: -6px 0 16px;
@@ -215,7 +215,6 @@ body.pin-locked .tabbar { visibility: hidden; }
 /* الصفحة الرئيسية (بلا شريط سفلي): الوصول السريع، التحية، ثم بطاقات العملاء */
 body.home-mode .tabbar { display: none; }
 .home { max-width: 720px; margin: 0 auto; padding: 0 16px calc(24px + var(--safe-bottom)); }
-.home.with-fab { padding-bottom: calc(104px + var(--safe-bottom)); }
 .home-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 60px; padding: 8px 0; margin-inline: -8px; }
 .home-top .sync-badge { min-width: 0; }
 .quick-bar { display: flex; gap: 4px; flex: none; }
@@ -233,22 +232,8 @@ body.home-mode .tabbar { display: none; }
 .client-card .title { font-size: 17px; font-weight: 500; overflow-wrap: anywhere; }
 .client-last { grid-column: 2 / -1; }
 .client-card > b { font-size: 15px; }
-.fab-wrap { position: fixed; inset-inline: 0; bottom: calc(20px + var(--safe-bottom)); display: flex; justify-content: center; pointer-events: none; z-index: 6; }
-.fab { pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 28px; border: 0; border-radius: 26px; background: var(--accent); color: #fff;
-  font-size: 17px; font-weight: 500; cursor: pointer; box-shadow: 0 4px 16px rgba(0, 0, 0, .28); }
-.fab:active { opacity: .85; }
 @media (max-width: 420px) { .home-top .sync-badge span { display: none; } }
 
-/* نوع العملية: له / عليه */
-.type-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
-.type-pick label { position: relative; cursor: pointer; }
-.type-pick input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.type-pick label > span { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 8px; border-radius: var(--radius); background: var(--card); box-shadow: inset 0 0 0 1px var(--sep); }
-.type-pick b { font-size: 19px; font-weight: 500; } .type-pick small { font-size: 12px; color: var(--muted); }
-.type-pick .credit { --tone: var(--success); } .type-pick .debit { --tone: var(--danger); }
-.type-pick b { color: var(--tone); }
-.type-pick input:checked + span { background: color-mix(in srgb, var(--tone) 16%, var(--card)); box-shadow: inset 0 0 0 2px var(--tone); }
-.type-pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .field input.text { direction: rtl !important; text-align: start !important; flex: 1; max-width: 75% !important; }
 
 /* الدفاتر المشتركة والمستخدمون */
@@ -278,7 +263,7 @@ body.no-clients .tabbar a[data-tab="clients"] { display: none; }
 /* أسطر الكميات / المبالغ في نموذج القيد والسند */
 .value-row { gap: 8px; }
 .value-row [data-remove] { flex: none; color: var(--danger); padding: 4px; }
-.btn.add-value { width: 100%; margin-top: 10px; background: var(--card); color: var(--accent); font-weight: 600; justify-content: center; }
+.form-actions .btn.add-value:not(.primary) { flex: 1 0 100%; background: var(--card); color: var(--accent); font-weight: 600; }
 .btn.add-value:disabled { opacity: .45; }
 
 /* الرقم التسلسلي للقيد/السند */
@@ -366,6 +351,6 @@ button.bar-col { border: 0; background: none; padding: 0; gap: 0; cursor: pointe
 .switch { -webkit-appearance: none; appearance: none; width: 51px; height: 31px; margin: 0; border-radius: 16px; background: var(--fill); position: relative; flex: none; cursor: pointer; transition: background-color .15s ease-out; }
 .switch::after { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; transition: transform .15s ease-out; }
 .switch:checked { background: var(--chart-in); } .switch:checked::after { transform: translateX(-20px); }
-.switch:focus-visible, .quick:focus-visible, .fab:focus-visible, .client-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch:focus-visible, .quick:focus-visible, .client-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .version { margin-top: 0; }
 @media (max-width: 420px) { .stats3 .stat b.big { font-size: 16px; } }
