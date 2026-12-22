@@ -280,8 +280,8 @@ export const dailyLimit = () => (perms().limit < 0 ? Infinity : perms().limit);
 /** نوع القيد: qty (قيد كمية بلا مبلغ) أو receipt (سند صرف بمبلغ بلا كمية). القيود القديمة بلا نوع تُعامل حسب محتواها. */
 const baseKind = (e) => (e.kind || (e.qty > 0 ? 'qty' : 'receipt'));
 /**
- * النوع كما يظهر في التطبيق. «له» (credit) يُخزَّن سنداً (kind = receipt) مع dir = 'credit'، فتقبله قواعد الخادم كما هي.
- * والسند بلا dir هو «عليه» (سند صرف).
+ * النوع كما يظهر في التطبيق. «له» (credit، مبالغ قديمة) يُخزَّن سنداً (kind = receipt) مع dir = 'credit'، فتقبله قواعد الخادم كما هي.
+ * والسند بلا dir هو سند صرف (مبلغ مسلّم للعميل).
  */
 export const kindOf = (e) => (e.dir === 'credit' ? 'credit' : baseKind(e));
 const dirOf = (e) => (e.dir === 'credit' ? { dir: 'credit' } : {});

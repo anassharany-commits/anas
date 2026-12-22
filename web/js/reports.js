@@ -12,20 +12,19 @@ export function currentRange(period) {
   return { from: ymd(s), to: ymd(periodEnd(period, s)) };
 }
 
-/** «له» (دائن). أي سند آخر هو «عليه» (مدين). */
+/** مبلغ قديم من نوع «له»: يُعرض ولا يدخل في أي مجموع. أي سند آخر مبلغ «مسلّم له» (سند صرف). */
 export const isCredit = (e) => e.dir === 'credit';
 
-/** amount = عليه (سندات الصرف) · credit = له · net = له − عليه. */
+/** amount = المسلّم له (سندات الصرف فقط). */
 export function summarize(entries, from, to) {
-  const s = { from, to, amount: 0, credit: 0, net: 0, qty: 0, count: 0, days: 0 };
+  const s = { from, to, amount: 0, qty: 0, count: 0, days: 0 };
   const days = new Set();
   for (const e of entries) {
     if (e.date < from || (to && e.date >= to)) continue;
-    if (isCredit(e)) s.credit += e.amount; else s.amount += e.amount;
+    if (!isCredit(e)) s.amount += e.amount;
     s.qty += e.qty; s.count++; days.add(e.date);
   }
   s.qty = Math.round(s.qty * 100) / 100;
-  s.net = s.credit - s.amount;
   s.days = days.size;
   return s;
 }
@@ -70,12 +69,12 @@ export function ranking(entries, clientsById, from, to) {
   const m = new Map();
   for (const e of entries) {
     if (e.date < from || e.date >= to) continue;
-    const t = m.get(e.clientId) || { name: clientsById.get(e.clientId)?.name ?? '—', amount: 0, credit: 0, qty: 0, count: 0 };
-    if (isCredit(e)) t.credit += e.amount; else t.amount += e.amount;
+    const t = m.get(e.clientId) || { name: clientsById.get(e.clientId)?.name ?? '—', amount: 0, qty: 0, count: 0 };
+    if (!isCredit(e)) t.amount += e.amount;
     t.qty += e.qty; t.count++;
     m.set(e.clientId, t);
   }
-  return [...m.values()].sort((a, b) => (b.amount + b.credit) - (a.amount + a.credit) || b.qty - a.qty);
+  return [...m.values()].sort((a, b) => b.amount - a.amount || b.qty - a.qty);
 }
 
 export const change = (cur, prev) => prev ? (cur - prev) / prev : null;

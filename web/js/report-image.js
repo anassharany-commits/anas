@@ -13,7 +13,7 @@ const font = (size, weight = 400) => `${weight} ${size}px ${FONT}`;
  * model = {
  *   title, subtitle, period,
  *   kpis: [{ label, value, note?, valueTone? }],   // valueTone: ok | bad
- *   chart: { title, mirror?, bars: [{ label, value, down?, cur? }] } | null,   // mirror: value فوق الخط و down تحته
+ *   chart: { title, bars: [{ label, value, cur? }] } | null,
  *   sections: [{ title, total?, tone?, rows: [{ title, sub?, value, tone?, strike? }], more?, foot? }],
  *   footer
  * }
@@ -77,24 +77,21 @@ function layout(ctx, m, draw) {
     if (draw) {
       card(ctx, L, y, inner, ch);
       const bars = m.chart.bars, n = bars.length;
-      const mirror = m.chart.mirror, max = Math.max(...bars.map((b) => Math.max(b.value, mirror ? b.down : 0)), 1);
+      const max = Math.max(...bars.map((b) => b.value), 1);
       const area = { x: L + 28, w: inner - 56, top: y + 30, bottom: y + ch - 62 };
       const slot = area.w / n, bw = Math.max(4, Math.min(56, slot * 0.66));
       const step = Math.max(1, Math.ceil(n / 7));
       ctx.strokeStyle = C.sep; ctx.lineWidth = 2;
-      const base = mirror ? (area.top + area.bottom) / 2 : area.bottom, full = base - area.top;
+      const base = area.bottom, full = base - area.top;
       ctx.beginPath(); ctx.moveTo(area.x, base + 1); ctx.lineTo(area.x + area.w, base + 1); ctx.stroke();
       // الزمن من اليسار (الأقدم) إلى اليمين (الأحدث) كما في شاشة التطبيق
       bars.forEach((b, i) => {
         const cx = area.x + slot * i + slot / 2;
-        const bar = (v, up, color) => {
-          if (!v) return;
-          const h = Math.max(3, (v / max) * full);
-          ctx.fillStyle = color;
-          roundRect(ctx, cx - bw / 2, up ? base - h : base + 2, bw, h, Math.min(6, bw / 2), true);
-        };
-        bar(b.value, true, mirror ? C.success : b.cur ? C.accent : C.accentSoft);
-        if (mirror) bar(b.down, false, C.danger);
+        if (b.value) {
+          const h = Math.max(3, (b.value / max) * full);
+          ctx.fillStyle = b.cur ? C.accent : C.accentSoft;
+          roundRect(ctx, cx - bw / 2, base - h, bw, h, Math.min(6, bw / 2), true);
+        }
         if ((n - 1 - i) % step === 0) text(ctx, b.label, cx, area.bottom + 42, font(22), C.muted, 'center');
       });
     }
