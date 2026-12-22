@@ -1,6 +1,6 @@
 // التخزين المحلي الدائم: IndexedDB. كل عملية كتابة معاملة (transaction) ذرّية.
 import { uuid, toMinor, fromMinor, parseYmd, ymd } from './util.js';
-import { dbName, can, perms, KINDS } from './account.js';
+import { dbName, can, perms, KINDS, current } from './account.js';
 
 const NO_PERMISSION = 'ليست لديك صلاحية لهذه العملية في هذا الدفتر.';
 const mustManage = () => { if (!can.manage) throw new Error(NO_PERMISSION); };
@@ -11,6 +11,9 @@ const listeners = new Set();
 
 /** يُستدعى بعد كل تعديل ناجح (يستخدمه منسّق النسخ الاحتياطي والمزامنة والواجهة). remote=true: تعديل وصل من السحابة. */
 export const onChange = (fn) => listeners.add(fn);
+/** يُستدعى بالقيود الجديدة التي أضافها مستخدم آخر ووصلت بالمزامنة. */
+const incoming = new Set();
+export const onIncoming = (fn) => incoming.add(fn);
 const notify = (remote = false) => listeners.forEach((fn) => fn(remote));
 
 /** يغلق قاعدة البيانات (قبل حذفها عند حذف الحساب). */
@@ -101,7 +104,7 @@ export async function outboxCount() {
 export async function applyRemote(col, docs) {
   const db = await open();
   const pend = new Set(await result(db.transaction('outbox').objectStore('outbox').getAllKeys()));
-  const current = new Map((await result(db.transaction(col).objectStore(col).getAll())).map((r) => [r.id, r]));
+  const before = new Map((await result(db.transaction(col).objectStore(col).getAll())).map((r) => [r.id, r]));
   const stable = (o) => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v));
   const same = (a, b) => stable(a) === stable(b);
@@ -109,7 +112,7 @@ export async function applyRemote(col, docs) {
   for (const d of docs) {
     if (pend.has(`${col}/${d.id}`)) continue;
     const { syncAt, removed, ...rec } = d;
-    const had = current.get(d.id);
+    const had = before.get(d.id);
     if (removed) { if (had || col === 'clients') changes.push({ id: d.id, del: true }); }
     else if (!had || !same(had, rec)) changes.push({ id: d.id, rec });
   }
@@ -127,6 +130,11 @@ export async function applyRemote(col, docs) {
       }
     }
   }, true);
+  if (col === 'entries') {   // ما أضافه غيري خلال آخر يوم (لا المزامنة الأولى لجهاز جديد)
+    const me = current()?.email, recent = Date.now() - 864e5;
+    const fresh = changes.filter((c) => !c.del && !before.has(c.id) && c.rec.by && c.rec.by !== me && c.rec.createdAt > recent).map((c) => c.rec);
+    if (fresh.length) incoming.forEach((fn) => fn(fresh));
+  }
   return true;
 }
 
@@ -271,7 +279,13 @@ export function dateRuleText() {
 export const dailyLimit = () => (perms().limit < 0 ? Infinity : perms().limit);
 
 /** نوع القيد: qty (قيد كمية بلا مبلغ) أو receipt (سند صرف بمبلغ بلا كمية). القيود القديمة بلا نوع تُعامل حسب محتواها. */
-export const kindOf = (e) => e.kind || (e.qty > 0 ? 'qty' : 'receipt');
+const baseKind = (e) => (e.kind || (e.qty > 0 ? 'qty' : 'receipt'));
+/**
+ * النوع كما يظهر في التطبيق. «له» (credit) يُخزَّن سنداً (kind = receipt) مع dir = 'credit'، فتقبله قواعد الخادم كما هي.
+ * والسند بلا dir هو «عليه» (سند صرف).
+ */
+export const kindOf = (e) => (e.dir === 'credit' ? 'credit' : baseKind(e));
+const dirOf = (e) => (e.dir === 'credit' ? { dir: 'credit' } : {});
 
 // ---- الرقم التسلسلي (sn): لكل عميل تسلسل خاص، وقيود الكمية منفصلة عن سندات الصرف (والمحذوف يحتفظ برقمه) ----
 // الحقل القديم no (تسلسل واحد للكل) لم يعد يُستخدم، ويُزال عند إعادة الترقيم.
@@ -307,7 +321,7 @@ export async function ensureNumbers() {
 }
 
 export async function addEntry({ clientId, kind, date, qty = 0, amount = 0, note = '', by = '' }) {
-  if (!(kind in KINDS)) throw new Error('نوع الإدخال غير معروف.');
+  if (!(kind in KINDS) && kind !== 'credit') throw new Error('نوع الإدخال غير معروف.');
   if (!can.addKind(kind)) throw new Error(NO_PERMISSION);
   const { min, max } = entryDateRange();
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < min || date > max) throw new Error(`التاريخ المسموح لك: ${dateRuleText()}.`);
@@ -320,7 +334,7 @@ export async function addEntry({ clientId, kind, date, qty = 0, amount = 0, note
   await write(['entries', 'clients'], (tx) => {
     const now = Date.now();
     const id = uuid();
-    tx.objectStore('entries').add({ id, sn, clientId, kind, date, qty: Math.round(qty * 100) / 100,
+    tx.objectStore('entries').add({ id, sn, clientId, ...(kind === 'credit' ? { kind: 'receipt', dir: 'credit' } : { kind }), date, qty: Math.round(qty * 100) / 100,
       amount: toMinor(amount), note: note.trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
     queue(tx, 'entries', id);
     touchClient(tx, clientId, now);
@@ -381,7 +395,7 @@ export async function makeSnapshot(only = null) {
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
           .map((e) => ({
-            id: e.id.toUpperCase(), ...(e.sn ? { sn: e.sn } : {}), kind: kindOf(e),
+            id: e.id.toUpperCase(), ...(e.sn ? { sn: e.sn } : {}), kind: baseKind(e), ...dirOf(e),
             date: iso(new Date(parseYmd(e.date).getTime() + 12 * 3600e3).getTime()), // منتصف النهار لتفادي انزياح المنطقة الزمنية
             quantity: e.qty,
             amountReceived: (e.amount / 100).toFixed(2).replace(/\.?0+$/, '') || '0',
@@ -391,7 +405,7 @@ export async function makeSnapshot(only = null) {
       })),
     // سجل القيود المحذوفة (حقل إضافي؛ تتجاهله النسخ الأقدم من التطبيق).
     deletedEntries: deleted.sort((a, b) => a.deletedAt - b.deletedAt).map((d) => ({
-      id: d.id.toUpperCase(), ...(d.sn ? { sn: d.sn } : {}), kind: kindOf(d), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
+      id: d.id.toUpperCase(), ...(d.sn ? { sn: d.sn } : {}), kind: baseKind(d), ...dirOf(d), clientID: d.clientId.toUpperCase(), clientName: d.clientName,
       date: isoDate(d.date), quantity: d.qty, amountReceived: money2(d.amount), note: d.note,
       createdAt: iso(d.createdAt), deletedAt: iso(d.deletedAt), reason: d.reason || 'entry',
     })),
@@ -430,7 +444,7 @@ export async function restoreSnapshot(snapshot) {
       const id = String(d.id).toLowerCase();
       deletedIds.add(id);
       queue(tx, 'deleted', id);
-      ds.put({ id, ...(d.sn ? { sn: Number(d.sn) } : {}), ...(d.kind ? { kind: d.kind } : {}), clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
+      ds.put({ id, ...(d.sn ? { sn: Number(d.sn) } : {}), ...(d.kind ? { kind: d.kind } : {}), ...dirOf(d), clientId: String(d.clientID).toLowerCase(), clientName: d.clientName ?? '', date: ymd(new Date(Date.parse(d.date))),
         qty: Number(d.quantity) || 0, amount: toMinor(Number(d.amountReceived) || 0), note: d.note ?? '',
         createdAt: Date.parse(d.createdAt) || 0, updatedAt: Date.parse(d.createdAt) || 0,
         deletedAt: Date.parse(d.deletedAt) || Date.now(), reason: d.reason || 'entry' });
@@ -445,7 +459,7 @@ export async function restoreSnapshot(snapshot) {
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;
         queue(tx, 'entries', String(e.id).toLowerCase());
-        es.put({ id: String(e.id).toLowerCase(), ...(e.sn ? { sn: Number(e.sn) } : {}), ...(e.kind ? { kind: e.kind } : {}), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
+        es.put({ id: String(e.id).toLowerCase(), ...(e.sn ? { sn: Number(e.sn) } : {}), ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), clientId: cid, date: ymd(new Date(Date.parse(e.date))),
           qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
           createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() });
       }
@@ -480,7 +494,7 @@ export async function mergeSnapshot(snapshot) {
     }
     for (const e of c.entries ?? []) {
       const eid = String(e.id).toLowerCase();
-      const rec = { id: eid, ...(e.kind ? { kind: e.kind } : {}), clientId: target.id, date: ymd(new Date(Date.parse(e.date))),
+      const rec = { id: eid, ...(e.kind ? { kind: e.kind } : {}), ...dirOf(e), clientId: target.id, date: ymd(new Date(Date.parse(e.date))),
         qty: Number(e.quantity) || 0, amount: toMinor(Number(e.amountReceived) || 0), note: e.note ?? '',
         createdAt: Date.parse(e.createdAt) || Date.now(), updatedAt: Date.parse(e.updatedAt) || Date.now() };
       if (entryIds.has(eid) || deletedIds.has(eid) || sigs.has(sig(rec))) { skipped++; continue; }
@@ -502,10 +516,10 @@ export async function mergeSnapshot(snapshot) {
   const isNew = new Set(newClients.map((c) => c.id));
   const per = new Map();
   for (const e of newEntries) {
-    const r = per.get(e.clientId) || { name: names.get(e.clientId) || '—', isNew: isNew.has(e.clientId), qty: 0, amount: 0, n: 0 };
-    r.n++; r.qty += e.qty; r.amount += e.amount; per.set(e.clientId, r);
+    const r = per.get(e.clientId) || { name: names.get(e.clientId) || '—', isNew: isNew.has(e.clientId), qty: 0, amount: 0, credit: 0, n: 0 };
+    r.n++; r.qty += e.qty; if (e.dir === 'credit') r.credit += e.amount; else r.amount += e.amount; per.set(e.clientId, r);
   }
-  for (const c of newClients) if (!per.has(c.id)) per.set(c.id, { name: c.name, isNew: true, qty: 0, amount: 0, n: 0 });
+  for (const c of newClients) if (!per.has(c.id)) per.set(c.id, { name: c.name, isNew: true, qty: 0, amount: 0, credit: 0, n: 0 });
   const rows = [...per.values()].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   return { clients: newClients.length, sameClients, entries: newEntries.length, skipped, rows };
 }
@@ -516,7 +530,8 @@ export function snapshotSummary(snapshot) {
     const es = c.entries || [];
     return { name: String(c.name ?? ''), isNew: true, n: es.length,
       qty: es.reduce((s, e) => s + (Number(e.quantity) || 0), 0),
-      amount: es.reduce((s, e) => s + toMinor(Number(e.amountReceived) || 0), 0) };
+      amount: es.reduce((s, e) => s + (e.dir === 'credit' ? 0 : toMinor(Number(e.amountReceived) || 0)), 0),
+      credit: es.reduce((s, e) => s + (e.dir === 'credit' ? toMinor(Number(e.amountReceived) || 0) : 0), 0) };
   }).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   return { clients: rows.length, entries: rows.reduce((s, r) => s + r.n, 0), skipped: 0, rows };
 }

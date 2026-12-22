@@ -3,7 +3,7 @@
 const VERSION = 'anas-v1';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/sync.js', 'js/drive.js', 'js/reports.js', 'js/util.js', 'js/icons.js', 'js/config.js', 'js/account.js', 'js/report-image.js', 'js/pin.js', 'js/cloud.js',
+  'js/app.js', 'js/db.js', 'js/sync.js', 'js/drive.js', 'js/reports.js', 'js/util.js', 'js/icons.js', 'js/config.js', 'js/account.js', 'js/report-image.js', 'js/pin.js', 'js/cloud.js', 'js/export.js', 'js/demo.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
@@ -34,4 +34,10 @@ self.addEventListener('fetch', (e) => {
         || (e.request.mode === 'navigate' ? cache.match('index.html') : Response.error());
     }
   })());
+});
+
+// الضغط على إشعار «قيود جديدة» يفتح التطبيق.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((l) => (l[0] ? l[0].focus() : self.clients.openWindow('./'))));
 });

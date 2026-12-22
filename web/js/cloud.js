@@ -10,6 +10,7 @@ import { CONFIG } from './config.js';
 import * as acct from './account.js';
 import { auth } from './drive.js';
 import * as db from './db.js';
+import { settings } from './util.js';
 
 const KEY = CONFIG.firebaseApiKey;
 const DOCS = `projects/${CONFIG.firebaseProjectId}/databases/(default)/documents`;
@@ -295,7 +296,7 @@ export function start({ revoked, roleChanged } = {}) {
   if (!configured()) return;
   onRevoked = revoked; onRoleChange = roleChanged;
   db.onChange((remote) => { if (!remote) schedule(); });
-  setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60_000);
+  setInterval(() => { if (document.visibilityState === 'visible' || settings.notify) syncNow(); }, 60_000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(300); });
   window.addEventListener('online', () => schedule(300));
   window.addEventListener('offline', () => setState('offline'));

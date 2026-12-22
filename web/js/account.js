@@ -42,7 +42,7 @@ export const ROLES = { owner: 'المالك' };
 export const CAPS = {
   view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم. بدونها يرى من يضيف بيانات آخر 30 يوماً فقط.'],
   qty: ['إضافة قيد (كمية)', 'يسجّل قيوداً جديدة بالكمية.'],
-  receipt: ['إضافة سند صرف (مبلغ)', 'يسجّل سندات صرف جديدة بالمبلغ.'],
+  receipt: ['إضافة سند صرف (مبلغ)', 'يسجّل المبالغ: سندات الصرف (عليه)، والمبالغ التي للعميل (له).'],
   addClient: ['إضافة عميل', 'يضيف عملاء جدداً، دون تعديلهم أو حذفهم.'],
   reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
@@ -62,8 +62,8 @@ export const can = {
   get addClient() { return owner() || (role() === 'entry' && perms().addClient); },
   get reports() { return owner() || perms().reports; },
   get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
-  /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند صرف). */
-  addKind(kind) { return this.addEntry && perms().kinds.includes(kind); },
+  /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند صرف). «له» (credit) يتبع صلاحية السندات. */
+  addKind(kind) { return this.addEntry && perms().kinds.includes(kind === 'credit' ? 'receipt' : kind); },
   /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
   get manage() { return owner(); },
 };
