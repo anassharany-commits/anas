@@ -129,7 +129,6 @@ function renderClientList() {
   if (!box) return;
   const month = rep.currentRange('month');
   const q = ui.search.trim();
-  let list = data.clients.filter((c) => !q || c.name.includes(q));
   const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
   const totals = new Map(), mQty = new Map(), last = new Map(), counts = new Map(), qty = new Map(), amount = new Map();
   const debit = (e) => (rep.isCredit(e) ? 0 : e.amount);
@@ -143,19 +142,21 @@ function renderClientList() {
   // أبجدي دائماً، وعند التساوي في الخيارات الأخرى يبقى الترتيب أبجدياً.
   const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
   const desc = (m) => (a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b);
-  list.sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
+  const all = [...data.clients].sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
     recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
+  const no = new Map(all.map((c, i) => [c.id, i + 1]));   // رقم العميل في القائمة الكاملة، فلا يتغير عند البحث
+  const list = all.filter((c) => !q || c.name.includes(q));
   // عمودا الكميات والصرف: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
   const allTime = !since && ['count', 'qty', 'amount'].includes(ui.sort);
   const qtyOf = (c) => (allTime ? qty : mQty).get(c.id) || 0;
   const balOf = (c) => (allTime ? amount : totals).get(c.id) || 0;
 
   box.innerHTML = list.length ? `<div class="group">
-    <div class="row list-head"><span class="avatar-space"></span><span class="grow">العميل</span>
+    <div class="row list-head"><span class="avatar-space">م</span><span class="grow">العميل</span>
       <span class="num-col">الكميات</span><span class="num-col">الصرف ${esc(curSym())}</span><span class="chev-space"></span></div>
     ${list.map((c) => `
     <a class="row" href="#/c/${encodeURIComponent(c.id)}">
-      <span class="avatar">${esc([...c.name][0] || '؟')}</span>
+      <span class="avatar mono">${num(no.get(c.id))}</span>
       <span class="grow"><span class="title">${esc(c.name)}</span>
         <span class="muted xs">${last.has(c.id) ? `${num(counts.get(c.id))} قيد` : 'لا توجد قيود'}</span></span>
       <span class="num-col"><b class="mono">${num(qtyOf(c))}</b></span>

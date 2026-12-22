@@ -279,7 +279,7 @@ body.no-clients .tabbar a[data-tab="clients"] { display: none; }
 .num-col { flex: 0 0 64px; width: 64px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .num-col + .num-col { flex-basis: 96px; width: 96px; }
 .list-head { min-height: 34px !important; padding-block: 6px !important; font-size: 12px; color: var(--muted); }
-.list-head .avatar-space { width: 36px; flex: 0 0 36px; }
+.list-head .avatar-space { width: 36px; flex: 0 0 36px; text-align: center; }
 #clientList .avatar { width: 36px; height: 36px; font-size: 15px; }
 .list-head .chev-space { width: 16px; flex: 0 0 16px; }
 #clientList .grow { min-width: 0; }
