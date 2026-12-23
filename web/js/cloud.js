@@ -10,7 +10,7 @@ import { CONFIG } from './config.js';
 import * as acct from './account.js';
 import { auth } from './drive.js';
 import * as db from './db.js';
-import { settings } from './util.js';
+import { settings, sha256 } from './util.js';
 
 const KEY = CONFIG.firebaseApiKey;
 const DOCS = `projects/${CONFIG.firebaseProjectId}/databases/(default)/documents`;
@@ -166,6 +166,7 @@ const toWrite = (L, { col, id, rec }, precondition) => ({
   ...(precondition ? { currentDocument: precondition } : {}),
 });
 const EDIT_FIELDS = ['date', 'qty', 'amount', 'note', 'updatedAt', 'edits'];   // ما تسمح قواعد الخادم للمستخدم بتعديله
+const CLIENT_EDIT_FIELDS = ['name', 'notes', 'updatedAt'];
 const stripLocal = ({ id, ...rest }) => rest;
 
 // ما رفضه الخادم من إضافات المستخدم المضاف (تغيّرت صلاحيته): يبقى على جهازه، ولا يوقف رفع غيره،
@@ -183,24 +184,29 @@ async function push(L) {
       await db.outboxDone(items);
       continue;
     }
-    // المستخدم المضاف: يرفع الجديد (القيود، والعملاء إن كان مسموحاً له) مرة واحدة، وتعديلات ما سجّله بنفسه.
+    // المستخدم المضاف: يرفع الجديد (القيود، والعملاء إن كان مسموحاً له) مرة واحدة، وتعديلات ما سجّله بنفسه، وبيانات العملاء إن سُمح له.
     const rej = rejected();
     const reject = (it) => { if (!rej.some((r) => r.col === it.col && r.id === it.id)) rej.push({ col: it.col, id: it.id }); };
     for (const it of items) {
       const isNew = it.rec && (it.col === 'entries' || it.col === 'clients');
       const clientRejected = it.col === 'entries' && rej.some((r) => r.col === 'clients' && r.id === it.rec?.clientId);
+      // قيد معدّل أو عميل موجود على الخادم: تُرفع حقول التعديل فقط. وإن رُفض التعديل تعود نسخة الخادم إلى الجهاز.
+      const isClient = it.col === 'clients';
+      const server = isNew && (isClient || it.rec.edits?.length) ? await call(`/ledgers/${L}/${it.col}/${it.id}`) : null;
       const allowed = isNew && !clientRejected
-        && (it.col === 'entries' ? acct.can.addKind(db.kindOf(it.rec)) : acct.can.addClient);
-      // قيد معدّل موجود على الخادم: تُرفع حقول التعديل فقط. وإن رُفض التعديل تعود نسخة الخادم إلى الجهاز.
-      const server = it.col === 'entries' && it.rec?.edits?.length ? await call(`/ledgers/${L}/entries/${it.id}`) : null;
+        && (!isClient ? acct.can.addKind(db.kindOf(it.rec)) : server ? acct.can.editClient : acct.can.addClient);
       if (server) {
-        let ok = false;
-        if (allowed) {
-          try { await commit([{ ...toWrite(L, it, { exists: true }), updateMask: { fieldPaths: EDIT_FIELDS } }]); ok = true; }
+        const old = docData(server);
+        // عميل رُفع سابقاً وانقطع الرد: لا فرق بينه وبين الخادم
+        let ok = isClient && !old.removed && old.name === it.rec.name && (old.notes || '') === (it.rec.notes || '');
+        if (allowed && !ok) {
+          const fields = isClient ? CLIENT_EDIT_FIELDS : EDIT_FIELDS;
+          const rec = Object.fromEntries(fields.map((k) => [k, it.rec[k]]));
+          try { await commit([{ ...toWrite(L, { ...it, rec }, { exists: true }), updateMask: { fieldPaths: fields } }]); ok = true; }
           catch (e) { if (!['FAILED_PRECONDITION', 'NOT_FOUND', 'PERMISSION_DENIED'].includes(e.code)) { setRejected(rej); throw e; } }
         }
         await db.outboxDone([it]);
-        if (!ok) { await db.applyRemote('entries', [docData(server)]); onEditRejected?.(); }
+        if (!ok) { await db.applyRemote(it.col, [old]); onEditRejected?.(); }
         continue;
       }
       if (isNew && !allowed) reject(it);
@@ -281,7 +287,7 @@ async function checkMembership() {
 }
 
 // ---------------------------------------------------------------- المنسّق
-let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null, onEditRejected = null;
+let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null, onEditRejected = null, onStatements = null;
 
 export async function syncNow() {
   if (!configured() || !acct.current()) return;
@@ -296,6 +302,11 @@ export async function syncNow() {
     await push(L);
     await pull(L);
     if (!acct.ledger() && await db.ensureNumbers()) await push(L);   // ترقيم ما وصل من المستخدمين المضافين
+    if (!acct.ledger()) {   // كشوف العملاء: فشلها لا يوقف المزامنة
+      try { await publishStatements(); lsSet('portal.error', null); }
+      catch (e) { if (e.code !== 'offline') lsSet('portal.error', e.message); }
+    }
+    await fetchStatements().catch(() => {});
     lsSet('cloud.last', Date.now());
     const rej = acct.ledger() ? rejected().length : 0;
     setState(rej ? 'rejected' : 'ok', rej ? `${rej} لم يُرفع إلى صاحب الدفتر. اطلب منه إعادة الصلاحية، ويُرفع تلقائياً بعدها.` : '');
@@ -309,10 +320,10 @@ export async function syncNow() {
 }
 export function schedule(ms = 1500) { clearTimeout(timer); timer = setTimeout(syncNow, ms); }
 
-export function start({ revoked, roleChanged, editRejected } = {}) {
+export function start({ revoked, roleChanged, editRejected, statementsChanged } = {}) {
   if (!configured()) return;
-  onRevoked = revoked; onRoleChange = roleChanged; onEditRejected = editRejected;
-  db.onChange((remote) => { if (!remote) schedule(); });
+  onRevoked = revoked; onRoleChange = roleChanged; onEditRejected = editRejected; onStatements = statementsChanged;
+  db.onChange((remote) => { if (!remote) { lsSet('portal.state', null); schedule(); } });
   setInterval(() => { if (document.visibilityState === 'visible' || settings.notify) syncNow(); }, 60_000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(300); });
   window.addEventListener('online', () => schedule(300));
@@ -362,6 +373,70 @@ export async function sharedWithMe() {
   return list;
 }
 export const sharedCached = () => { try { return JSON.parse(lsGet('cloud.shared')) || []; } catch { return []; } };
+
+// ---- كشف حساب العميل (العميل يدخل ببريده ويرى حسابه فقط) ----
+// statements/{بريد العميل}/items/{معرّف المالك_معرّف العميل}: نسخة من حركاته، يكتبها المالك ويقرؤها صاحب البريد وحده.
+// portals/{معرّف المالك}: سجل ما نُشر {items: {عميل: {email, hash}}}، حتى يُحذف الكشف القديم عند تغيير البريد أو إيقافه من أي جهاز.
+// العميل لا يقرأ الدفتر نفسه: لا يصله اسم من سجّل القيد ولا ملاحظات العميل، وملاحظات القيود فقط إن سمح المالك.
+const rowOf = (e, notes) => {
+  const k = db.kindOf(e);
+  return [k[0], e.sn || 0, e.date, k === 'qty' ? e.qty : e.amount, ...(notes && e.note ? [e.note] : [])];
+};
+async function publishStatements() {
+  const L = uid(), me = acct.current();
+  const clients = (await db.allClients()).filter((c) => validEmail(c.email)).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const want = {}, docs = {};
+  for (const c of clients) {
+    let rows = (await db.entriesFor(c.id)).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt || (a.sn || 0) - (b.sn || 0)).map((e) => rowOf(e, c.showNotes));
+    let cut = false;
+    while (new Blob([JSON.stringify(rows)]).size > MAX_SEND) { rows = rows.slice(Math.ceil(rows.length / 10)); cut = true; }   // الأقدم أولاً
+    const d = { owner: L, ownerEmail: norm(me.email), ownerName: me.name || '', clientId: c.id, clientName: c.name, currency: settings.currency, cut, data: JSON.stringify(rows) };
+    docs[c.id] = d;
+    want[c.id] = { email: norm(c.email), hash: await sha256(JSON.stringify(d)) };
+  }
+  const state = JSON.stringify(want);
+  if (lsGet('portal.state') === state) return;   // لا جديد منذ آخر نشر
+  const reg = docData(await call(`/portals/${L}`))?.items || {};
+  const path = (email, id) => `${DOCS}/statements/${email}/items/${L}_${id}`;
+  for (const id of new Set([...Object.keys(reg), ...Object.keys(want)])) {
+    const was = reg[id], now = want[id];
+    if (was && now && was.email === now.email && was.hash === now.hash) continue;
+    await commit([
+      ...(was && was.email !== now?.email ? [{ delete: path(was.email, id) }] : []),
+      ...(now ? [{ update: { name: path(now.email, id), fields: encFields({ ...docs[id], updatedAt: Date.now() }) } }] : []),
+      { update: { name: `${DOCS}/portals/${L}`, fields: encFields({ items: now ? { [id]: now } : {} }) }, updateMask: { fieldPaths: [fieldPath('items', id)] } },
+    ]);
+  }
+  lsSet('portal.state', state);
+}
+/** سبب تعذّر نشر الكشوف (إن وُجد). */
+export const portalError = () => lsGet('portal.error');
+
+/** كشوف حسابي لدى غيري (أنا العميل). تُحفظ نسخة للعرض دون إنترنت. */
+let stmtAt = 0;
+async function fetchStatements() {
+  const had = lsGet('cloud.statements') || '[]';
+  if (Date.now() - stmtAt < (had === '[]' ? 600_000 : 50_000)) return;
+  const j = await call(`/statements/${encodeURIComponent(norm(acct.current().email))}/items?pageSize=50`);
+  stmtAt = Date.now();
+  const now = JSON.stringify((j?.documents || []).map(docData));
+  if (now === had) return;
+  lsSet('cloud.statements', now);
+  onStatements?.();
+}
+/** [{id, ownerName, ownerEmail, clientName, currency, cut, updatedAt, entries}] */
+export function statements() {
+  let list = [];
+  try { list = JSON.parse(lsGet('cloud.statements')) || []; } catch { /* */ }
+  return list.map((s) => {
+    let rows = [];
+    try { rows = JSON.parse(s.data); } catch { /* */ }
+    const entries = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r) && /^\d{4}-\d{2}-\d{2}$/.test(r[2]) && Number.isFinite(r[3]))
+      .map(([k, sn, date, v, note], i) => ({ kind: k === 'q' ? 'qty' : 'receipt', ...(k === 'c' ? { dir: 'credit' } : {}), sn: Number(sn) || 0, date,
+        qty: k === 'q' ? v : 0, amount: k === 'q' ? 0 : v, note: note ? String(note) : '', createdAt: i }));
+    return { ...s, entries };
+  });
+}
 
 // ---- إرسال نسخة إلى حساب Google آخر (صندوق الوارد) ----
 // inbox/{بريد المستلم}/items/{id}: {fromEmail, fromName, sentAt, clients, entries, data}

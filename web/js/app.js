@@ -12,8 +12,8 @@ import { esc, money, num, pct, parseNumber, settings, today, fmtDate, fmtDateTim
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
 /** ترتيب العملاء: أبجدي افتراضياً ويعود أبجدياً عند كل فتح للتطبيق. */
-const SORTS = { name: 'أبجدي', count: 'عدد القيود', qty: 'الكمية', amount: 'المبلغ', recent: 'آخر تحديث' };
-const ui = { search: '', sort: 'name', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
+const SORTS = { name: 'أبجدي', recent: 'آخر حركة', qty: 'الكمية', amount: 'المبلغ', count: 'عدد القيود', manual: 'ترتيب يدوي' };
+const ui = { search: '', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
   from: rep.currentRange('month').from, to: today(), day: today() };   // الفترة المحددة: من بداية الشهر حتى اليوم
 let data = { clients: [], entries: [], byId: new Map() };
 let lastRoute = '';
@@ -26,6 +26,15 @@ function route() {
 const go = (hash) => { location.hash = hash; };
 const can = acct.can;
 const shared = () => acct.ledger();   // دفتر شاركه معي غيري (null = دفتري)
+
+/** اختيار الترتيب محفوظ على الجهاز. «يدوي» يظهر بعد أن يرتّب المالك عملاءه أول مرة. */
+const hasOrder = () => data.clients.some((c) => c.order != null);
+const clientSort = () => { const s = settings.clientSort; return s in SORTS && (s !== 'manual' || hasOrder()) ? s : 'name'; };
+/** العملاء بالترتيب المختار (المستخدم المضاف: حسب الحركات التي يراها فقط). */
+function sortedClients() {
+  const since = acct.viewSince();
+  return rep.sortClients(data.clients, since ? data.entries.filter((e) => e.date >= since) : data.entries, clientSort());
+}
 
 async function load() {
   const [clients, entries, deleted] = await Promise.all([db.allClients(), db.allEntries(), db.allDeleted()]);
@@ -41,11 +50,11 @@ async function render() {
   document.body.classList.toggle('no-clients', !can.clients);
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
-  const views = { home: vHome, clients: vClients, c: vClient, cq: (id) => vStatement(id, 'qty'), cr: (id) => vStatement(id, 'receipt'), reports: vReports, settings: vSettings, restore: vRestore, users: vUsers };
+  const views = { home: vHome, clients: vClients, c: vClient, cq: (id) => vStatement(id, 'qty'), cr: (id) => vStatement(id, 'receipt'), reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, my: vMine };
   if (r.name !== 'reports') ui.demo = null;   // المعاينة التجريبية تخص صفحة التقارير وحدها
   view.innerHTML = (views[r.name] || vHome)(r.id);
   document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
-  const tab = { c: 'clients', cq: 'clients', cr: 'clients', restore: 'settings', users: 'settings' }[r.name] || r.name;
+  const tab = { c: 'clients', cq: 'clients', cr: 'clients', restore: 'settings', users: 'settings', my: 'home' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'clients') renderClientList();
@@ -55,12 +64,17 @@ async function render() {
 }
 
 // ---------------------------------------------------------------- مكوّنات
-const navBar = ({ back, title, actions = '' }) => `
+const navBar = ({ back, title, actions = '', below = '' }) => `
+  <div class="page-head">
   <header class="nav">
     <div class="nav-side">${back ? `<a class="nav-btn" href="${back[0]}">${icon('back', 22)}<span>${esc(back[1])}</span></a>` : syncBadge()}</div>
     <div class="nav-side end">${actions}</div>
   </header>
-  <h1 class="large-title">${esc(title)}</h1>`;
+  <h1 class="large-title">${esc(title)}</h1>${below}
+  </div>`;
+
+/** ما يثبت تحت العنوان عند النزول (المجاميع والفلاتر): يُمرَّر في below. */
+const pinMore = (html) => `<div class="pin-more">${html}</div>`;
 
 const syncBadge = () => `<button class="sync-badge" data-act="syncTap" aria-label="حالة النسخ الاحتياطي"></button>`;
 
@@ -114,11 +128,11 @@ function vClients() {
   }
   return navBar({
     title: 'العملاء',
-    actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[ui.sort]}</span></button>
+    actions: `<button class="nav-btn" data-act="sortMenu" aria-label="ترتيب">${icon('sort', 22)}<span class="xs">${SORTS[clientSort()]}</span></button>
               ${can.addClient ? `<button class="nav-btn" data-act="newClient" aria-label="عميل جديد">${icon('plus', 26)}</button>` : ''}`,
+    below: `<label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>`,
   }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
-    <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="ابحث باسم العميل" value="${esc(ui.search)}" autocomplete="off"></label>
     <div id="clientList"></div>
   </div>
   ${entryBar()}`;
@@ -139,15 +153,12 @@ function renderClientList() {
     if (!last.has(e.clientId) || e.date > last.get(e.clientId)) last.set(e.clientId, e.date);
     add(counts, e.clientId, 1); add(qty, e.clientId, e.qty); add(amount, e.clientId, debit(e));
   }
-  // أبجدي دائماً، وعند التساوي في الخيارات الأخرى يبقى الترتيب أبجدياً.
-  const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
-  const desc = (m) => (a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b);
-  const all = [...data.clients].sort({ count: desc(counts), qty: desc(qty), amount: desc(amount),
-    recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || byName(a, b) }[ui.sort] || byName);
+  const all = sortedClients();
   const no = new Map(all.map((c, i) => [c.id, i + 1]));   // رقم العميل في القائمة الكاملة، فلا يتغير عند البحث
-  const list = all.filter((c) => !q || c.name.includes(q));
+  const key = db.searchKey(q);
+  const list = all.filter((c) => !key || db.searchKey(c.name).includes(key));
   // عمودا الكميات والصرف: للشهر الحالي، وعند الترتيب بالإجماليات يعرضان الإجمالي الكلي
-  const allTime = !since && ['count', 'qty', 'amount'].includes(ui.sort);
+  const allTime = !since && ['count', 'qty', 'amount'].includes(clientSort());
   const qtyOf = (c) => (allTime ? qty : mQty).get(c.id) || 0;
   const balOf = (c) => (allTime ? amount : totals).get(c.id) || 0;
 
@@ -181,8 +192,8 @@ function homeShortcuts() {
   const name = (x) => esc(x.ownerName || x.ownerEmail);
   const others = (cur ? 1 : 0) + list.length;
   return [
-    can.reports && `<a class="quick" href="#/reports">${icon('chart', 22)}<span>التقارير</span></a>`,
-    can.clients && `<a class="quick" href="#/clients">${icon('users', 22)}<span>العملاء</span></a>`,
+    can.reports && !onlyClient() && `<a class="quick" href="#/reports">${icon('chart', 22)}<span>التقارير</span></a>`,
+    can.clients && !onlyClient() && `<a class="quick" href="#/clients">${icon('users', 22)}<span>العملاء</span></a>`,
     others > 1 ? `<button class="quick" data-act="ledgerMenu">${icon('book', 22)}<span>الدفاتر</span></button>`
       : cur ? `<button class="quick" data-act="switchLedger" data-id="">${icon('book', 22)}<span>دفتري</span></button>`
         : list.length ? `<button class="quick" data-act="switchLedger" data-id="${esc(list[0].id)}" aria-label="فتح دفتر ${name(list[0])} المشترك">${icon('book', 22)}<span>${name(list[0])}</span></button>` : '',
@@ -194,8 +205,10 @@ function vHome() {
   const now = new Date();
   const first = (acct.current()?.name || '').trim().split(/\s+/)[0];
   const greet = now.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
+  const mine = homeMine(), solo = onlyClient() && cloud.statements().length === 1;   // عميل فقط: كشفه مكان قائمة العملاء
   return `
   <div class="home">
+    <div class="home-pin">
     <header class="home-top">
       ${syncBadge()}
       <nav class="quick-bar" aria-label="الوصول السريع">${homeShortcuts()}</nav>
@@ -203,10 +216,19 @@ function vHome() {
     <h1 class="home-greet">${greet}${first ? `، ${esc(first)}` : ''}</h1>
     <p class="home-date">${esc(fmtDate(today(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     ${ledgerBanner()}
-    ${homeClients()}
+    ${solo ? `<div class="home-stmt">${statementTop(cloud.statements()[0])}</div>` : mine ? '' : homeHead()}
+    </div>
+    ${mine}${mine && !onlyClient() ? homeHead() : ''}
+    ${onlyClient() ? `<a class="btn wide" href="#/clients">${icon('book', 18)} إنشاء دفتر خاص بي</a>` : homeClients()}
   </div>`;
 }
 
+/** عنوان قائمة العملاء وأعمدتها في الرئيسية. */
+const homeHead = () => {
+  if (!can.clients || !data.clients.length) return '';
+  const cols = !acct.viewSince();
+  return `<div class="sec-head home-head${cols ? ' cols' : ''}"><span>العملاء (${num(data.clients.length)})${data.clients.length > 1 ? `<button class="sort-btn" data-act="sortMenu" aria-label="ترتيب العملاء حسب ${SORTS[clientSort()]}">${icon('sort', 16)}${SORTS[clientSort()]}</button>` : ''}</span>${cols ? '<span>الكمية</span><span>الرصيد</span>' : ''}</div>`;
+};
 /** قائمة العملاء في الرئيسية: بطاقة مرقّمة لكل عميل، فيها رصيده وآخر حركة له. */
 function homeClients() {
   if (!can.clients) return empty('chart', 'صلاحيتك عرض التقارير', 'افتح التقارير من الأعلى.');
@@ -224,9 +246,8 @@ function homeClients() {
     const l = last.get(e.clientId);
     if (!l || e.date > l.date || (e.date === l.date && e.createdAt > l.createdAt)) last.set(e.clientId, e);
   }
-  const list = [...data.clients].sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-  return `<div class="sec-head home-head${since ? '' : ' cols'}"><span>العملاء (${num(list.length)})</span>${since ? '' : '<span>الكمية</span><span>الرصيد</span>'}</div>
-    <div class="client-cards">${list.map((c, i) => {
+  const list = sortedClients();
+  return `<div class="client-cards">${list.map((c, i) => {
     const l = last.get(c.id), n = paid.get(c.id) || 0;
     return `<a class="client-card${since ? '' : ' cols'}" href="#/c/${encodeURIComponent(c.id)}">
         <span class="client-no mono">${num(i + 1)}</span>
@@ -238,23 +259,17 @@ function homeClients() {
   }).join('')}</div>`;
 }
 
-// ---------------------------------------------------------------- صفحة العميل
-function vClient(id) {
-  const c = data.byId.get(id);
-  if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
-  const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
+/** أجزاء عرض حساب العميل (للمالك في صفحة العميل، وللعميل في «حسابي»). open = false: الحركات للعرض فقط بلا ضغط. */
+function accountParts(es, from, { open = true, sym = curSym() } = {}) {
   // القيود والسندات معاً: عمودان متجاوران، ولكل منهما تسلسله
-  const es = data.entries.filter((e) => e.clientId === id && (!since || e.date >= since));
   const byKind = { qty: es.filter((e) => db.kindOf(e) === 'qty'), receipt: es.filter((e) => db.kindOf(e) !== 'qty') };
   const debits = byKind.receipt.filter((e) => !rep.isCredit(e)), paid = rep.summarize(debits, '0000', null).amount;
-  const w = rep.currentRange('week'), m = rep.currentRange('month');
-  const stat = (title, from, to) => {
-    const q = rep.summarize(byKind.qty, from, to), r = rep.summarize(debits, from, to);
+  const stat = (title, a, b) => {
+    const q = rep.summarize(byKind.qty, a, b), r = rep.summarize(debits, a, b);
     return `<div class="stat"><span class="muted sm">${title}</span>
       <div class="stat-part"><b class="mono">${num(q.qty)}</b><span class="muted xs">الكمية · ${num(q.count)} قيد</span></div>
-      <div class="stat-part"><b class="mono">${num(r.amount / 100)}</b><span class="muted xs">${esc(curSym())} · ${num(r.count)} سند</span></div></div>`;
+      <div class="stat-part"><b class="mono">${num(r.amount / 100)}</b><span class="muted xs">${esc(sym)} · ${num(r.count)} سند</span></div></div>`;
   };
-  const from = since || { week: w.from, month: m.from, all: '0000' }[ui.filter];
   const column = (kind) => {
     const isQty = kind === 'qty';
     const val = (e) => (isQty ? Number(e.qty) || 0 : (e.amount || 0) / 100);
@@ -263,28 +278,82 @@ function vClient(id) {
     const sum = (l) => Math.round(l.reduce((s, e) => s + val(e), 0) * 100) / 100;
     const total = sum(items.filter((e) => !rep.isCredit(e)));
     return `<section class="split-col">
-      <div class="split-head"><span>${icon(isQty ? 'box' : 'cash', 16)} ${isQty ? 'القيود' : `السندات <small>${esc(curSym())}</small>`}</span><b class="mono">${num(total)}</b></div>
+      <div class="split-head"><span>${icon(isQty ? 'box' : 'cash', 16)} ${isQty ? 'القيود' : `السندات <small>${esc(sym)}</small>`}</span><b class="mono">${num(total)}</b></div>
       ${items.length ? `<div class="group">${items.map((e) => `
-        <button class="row" data-act="viewEntry" data-id="${e.id}">
+        <${open ? `button class="row" data-act="viewEntry" data-id="${e.id}"` : 'div class="row static"'}>
           <span class="split-line"><span>${isQty ? 'قيد' : rep.isCredit(e) ? 'له' : 'سند'}${noTag(e)}</span><b class="mono ${rep.isCredit(e) ? 'muted' : ''}">${num(val(e))}</b></span>
           <span class="muted xs">${fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
           ${e.note ? `<span class="muted xs split-note">${esc(e.note)}</span>` : ''}
-        </button>`).join('')}</div>` : `<p class="split-empty">لا توجد ${isQty ? 'قيود' : 'سندات'} في هذه الفترة</p>`}
+        </${open ? 'button' : 'div'}>`).join('')}</div>` : `<p class="split-empty">لا توجد ${isQty ? 'قيود' : 'سندات'} في هذه الفترة</p>`}
     </section>`;
   };
+  return { stat, column, paid };
+}
+
+// ---------------------------------------------------------------- «حسابي»: ما يراه العميل من حسابه لدى صاحب الدفتر (قراءة فقط)
+const statementParts = (s) => {
+  const w = rep.currentRange('week'), m = rep.currentRange('month'), sym = (CURRENCIES[s.currency] || CURRENCIES.SAR)[1];
+  return { w, m, sym, ...accountParts(s.entries, { week: w.from, month: m.from, all: '0000' }[ui.filter], { open: false, sym }) };
+};
+/** الجزء الثابت: المجاميع والفترة. */
+function statementTop(s) {
+  const { w, m, sym, stat, paid } = statementParts(s);
+  return `<div class="stats3">${stat('الأسبوع', w.from, w.to)}${stat('الشهر', m.from, m.to)}${stat('الإجمالي', '0000', null)}</div>
+    <div class="group"><div class="row static"><span class="grow">إجمالي ما استلمته</span><b class="mono ${paidTone(paid)}">${num(paid / 100)} ${esc(sym)}</b></div></div>
+    ${seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}`;
+}
+function statementBody(s) {
+  const { column } = statementParts(s);
+  return `<p class="foot" style="margin-top:0">${esc(s.clientName)} · لدى ${esc(s.ownerName || s.ownerEmail)} <span dir="ltr">${esc(s.ownerEmail)}</span><br>آخر تحديث: ${fmtDateTime(s.updatedAt)}</p>
+    ${s.cut ? '<p class="foot">الحركات الأقدم غير معروضة هنا، والإجمالي لا يشملها.</p>' : ''}
+    <div class="split">${column('qty')}${column('receipt')}</div>
+    <p class="foot">${icon('lock', 14)} هذا الكشف للعرض فقط. لأي ملاحظة عليه تواصل مع ${esc(s.ownerName || s.ownerEmail)}.</p>`;
+}
+function vMine(id) {
+  const s = cloud.statements().find((x) => x.id === id);
+  if (!s) return navBar({ back: ['#/', 'الرئيسية'], title: 'حسابي' }) + empty('lock', 'الكشف غير متاح', 'ربما أوقف صاحب الدفتر عرضه لك.');
+  return navBar({ back: ['#/', 'الرئيسية'], title: `حسابي لدى ${s.ownerName || s.ownerEmail}`, below: pinMore(statementTop(s)) }) + `<div class="page">${statementBody(s)}</div>`;
+}
+/** عميل فقط: له كشف عند غيره وليس له دفتر خاص. */
+const onlyClient = () => !shared() && !data.clients.length && cloud.statements().length > 0;
+/** قائمة حساباتي في الرئيسية؛ وإن كان حساباً واحداً لعميل بلا دفتر يُعرض الكشف مباشرة. */
+function homeMine() {
+  const list = shared() ? [] : cloud.statements();
+  if (!list.length) return '';
+  if (onlyClient() && list.length === 1) return statementBody(list[0]);
+  return `<div class="sec-head"><span>حساباتي لدى الآخرين</span></div><div class="group">${list.map((s) => `
+    <a class="row" href="#/my/${encodeURIComponent(s.id)}">${icon('book', 18)}<span class="grow"><span class="title">${esc(s.ownerName || s.ownerEmail)}</span>
+      <span class="muted xs">${esc(s.clientName)} · ${num(s.entries.length)} حركة</span></span>${icon('forward', 16, 'chev')}</a>`).join('')}</div>`;
+}
+
+// ---------------------------------------------------------------- صفحة العميل
+function vClient(id) {
+  const c = data.byId.get(id);
+  if (!c) return navBar({ back: ['#/clients', 'العملاء'], title: 'غير موجود' }) + empty('users', 'العميل غير موجود', 'ربما حُذف.');
+  const since = acct.viewSince();   // من يضيف فقط: آخر 30 يوماً
+  // القيود والسندات معاً: عمودان متجاوران، ولكل منهما تسلسله
+  const es = data.entries.filter((e) => e.clientId === id && (!since || e.date >= since));
+  const w = rep.currentRange('week'), m = rep.currentRange('month');
+  const from = since || { week: w.from, month: m.from, all: '0000' }[ui.filter];
+  const { stat, column, paid } = accountParts(es, from);
 
   return navBar({
     back: ['#/clients', 'العملاء'], title: c.name,
-    actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>` : '',
+    actions: can.manage ? `<button class="nav-btn" data-act="clientMenu" data-id="${c.id}" aria-label="المزيد">${icon('more', 24)}</button>`
+      : can.editClient ? `<button class="nav-btn" data-act="editClient" data-id="${c.id}" aria-label="تعديل بيانات العميل">${icon('edit', 22)}</button>` : '',
+    below: pinMore(`
+    ${since ? `<div class="stats3">${stat(`آخر ${num(acct.RECENT_DAYS)} يوماً`, '0000', null)}</div>` : ''}
+    ${can.viewEntries ? `<div class="stats3">${stat('الأسبوع', w.from, w.to)}${stat('الشهر', m.from, m.to)}${stat('الإجمالي', '0000', null)}</div>
+    <div class="group"><div class="row static"><span class="grow">الرصيد الحالي</span><b class="mono ${paidTone(paid)}">${paidText(paid)}</b></div></div>` : ''}
+    ${since ? '' : seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}`),
   }) + `
   <div class="page with-bottom ${hasEntryBar() ? 'with-links' : 'links-only'}">
     ${can.manage ? requestBanner(c) : ''}
-    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك بيانات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>
-    <div class="stats3">${stat(`آخر ${num(acct.RECENT_DAYS)} يوماً`, '0000', null)}</div>` : ''}
-    ${can.viewEntries ? `<div class="stats3">${stat('الأسبوع', w.from, w.to)}${stat('الشهر', m.from, m.to)}${stat('الإجمالي', '0000', null)}</div>
-    <div class="group"><div class="row static"><span class="grow">الرصيد الحالي</span><b class="mono ${paidTone(paid)}">${paidText(paid)}</b></div></div>` : ''}
+    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك بيانات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
+    ${can.manage ? `<div class="group"><button class="row" data-act="clientEmail" data-id="${c.id}">${icon('mail', 18)}
+      <span class="grow">بريد العميل<span class="muted xs">${c.email ? `يرى كشف حسابه عند دخوله بـ <bdi dir="ltr">${esc(c.email)}</bdi>` : 'أضف بريده ليرى كشف حسابه عند دخوله'}</span>
+      ${c.email && cloud.portalError() ? `<span class="xs tone-danger">لم يصل آخر تحديث إلى العميل: ${esc(cloud.portalError())}</span>` : ''}</span>${icon('forward', 16, 'chev')}</button></div>` : ''}
     ${can.reports ? `<a class="btn wide report-btn" href="#/reports/${encodeURIComponent(c.id)}" style="background:var(--card);color:var(--accent);font-weight:500">${icon('chart', 20)} تقرير العميل</a>` : ''}
-    ${since ? '' : seg('filter', [['week', 'هذا الأسبوع'], ['month', 'هذا الشهر'], ['all', 'الكل']])}
     <div class="split">${column('qty')}${column('receipt')}</div>
   </div>
   ${entryBar(c.id, true)}`;
@@ -320,13 +389,13 @@ function vStatement(id, kind) {
         <b class="mono ${rep.isCredit(e) ? 'muted' : ''}">${rep.isCredit(e) ? 'له ' : ''}${fmt(val(e))}</b>
       </button>`).join('')}</div>`).join('');
   const what = isQty ? 'قيود الكمية' : 'سندات الصرف';
-  return navBar({ back: [`#/c/${encodeURIComponent(id)}`, c.name], title: what }) + `
-  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
-    <p class="foot" style="margin-top:0">${esc(c.name)}${since ? ` · آخر ${num(acct.RECENT_DAYS)} يوماً حسب صلاحيتك` : ''}</p>
+  return navBar({ back: [`#/c/${encodeURIComponent(id)}`, c.name], title: what, below: pinMore(`
     <div class="kpis">
       <div class="stat"><span class="muted sm">${isQty ? 'إجمالي الكمية' : 'إجمالي المسلّم له'}</span><b class="mono big">${fmt(total)}</b></div>
       <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isQty ? 'قيد' : 'سند'}</b></div>
-    </div>
+    </div>`) }) + `
+  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
+    <p class="foot" style="margin-top:0">${esc(c.name)}${since ? ` · آخر ${num(acct.RECENT_DAYS)} يوماً حسب صلاحيتك` : ''}</p>
     ${sections || empty(isQty ? 'box' : 'cash', `لا توجد ${what} لهذا العميل`, '')}
   </div>
   ${entryBar(c.id)}`;
@@ -433,12 +502,12 @@ function vReports(fixedId) {
   const { fixed, scope, es } = reportScope(fixedId);
   const { clients, byId, entries } = src();
   const demo = !!ui.demo;
-  const head = navBar({
+  const head = (below = '') => navBar({ below,
     back: fixed ? [`#/c/${encodeURIComponent(fixed.id)}`, fixed.name] : null,
     title: fixed ? `تقرير ${fixed.name}` : 'التقارير',
   });
   if (!entries.length) {   // لا قيود في الدفتر بعد
-    return head + `<div class="page">${empty('chart', 'لا توجد قيود مسجلة بعد',
+    return head() + `<div class="page">${empty('chart', 'لا توجد قيود مسجلة بعد',
       'عند تسجيل أول قيد تظهر هنا الإجماليات والرسم البياني وجدول العمليات. يمكنك الآن مشاهدة شكل التقرير ببيانات تجريبية لا تُحفظ في دفترك.',
       `<button class="btn primary" data-act="demoOn">${icon('eye', 20)} معاينة ببيانات تجريبية</button>
        ${can.addEntry ? '<a class="btn-link" href="#/clients">تسجيل أول قيد</a>' : ''}`)}</div>`;
@@ -451,22 +520,24 @@ function vReports(fixedId) {
   const ch = (k) => rep.change(cur[k], prev[k]);
   const id = fixedId || '';
 
-  return head + `
-  <div class="page">
-    ${demo ? `<div class="note demo-note">${icon('eye', 20)}<div class="grow"><b>بيانات تجريبية</b><span class="sm">للمعاينة فقط، ولا تُحفظ في دفترك.</span></div>
-      <button class="btn sm primary" data-act="demoOff">العودة للبيانات الحقيقية</button></div>` : ''}
+  return head(pinMore(`
     ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
-    ${fixed && !daily && !custom ? '' : `<div class="group">
+    ${fixed && !daily ? '' : `<div class="group">
       ${fixed ? '' : `<label class="field"><span>العميل</span>
       <select data-act="reportClient"><option value="">كل العملاء</option>${clients.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar'))
         .map((c) => `<option value="${esc(c.id)}" ${c.id === scope ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>`}
       ${daily ? `<label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label>` : ''}
-      ${custom ? `<label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
-      <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>` : ''}
     </div>`}
+    <div class="sec-head"><span>${esc(reportPeriodTitle(r))}</span></div>`)) + `
+  <div class="page">
+    ${demo ? `<div class="note demo-note">${icon('eye', 20)}<div class="grow"><b>بيانات تجريبية</b><span class="sm">للمعاينة فقط، ولا تُحفظ في دفترك.</span></div>
+      <button class="btn sm primary" data-act="demoOff">العودة للبيانات الحقيقية</button></div>` : ''}
+    ${custom ? `<div class="group">
+      <label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
+      <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>
+    </div>` : ''}
     ${custom ? `<div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
       .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
-    <div class="sec-head"><span>${esc(reportPeriodTitle(r))}</span></div>
     <div class="kpis">
       ${kpi('إجمالي المسلّم للعملاء', money(cur.amount), ch('amount'), custom, daily, 'tone-success', 'net')}
       ${kpi('إجمالي الكمية', num(cur.qty), ch('qty'), custom, daily)}
@@ -801,9 +872,9 @@ function limitsText(p) {
   const dates = [dayText(p.back, 'قبل'), dayText(p.fwd, 'بعد')].filter(Boolean).join(' و') || 'اليوم فقط';
   return `${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
 }
-const CAP_ORDER = ['view', 'qty', 'receipt', 'addClient', 'reports'];
+const CAP_ORDER = ['view', 'qty', 'receipt', 'addClient', 'editClient', 'reports'];
 const capsBox = (p) => {
-  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : k === 'addClient' ? !!p.addClient : p.kinds.includes(k));
+  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : k === 'addClient' || k === 'editClient' ? !!p[k] : p.kinds.includes(k));
   const all = CAP_ORDER.every(on);
   return `<div class="group">
     <label class="row radio"><input type="checkbox" data-all ${all ? 'checked' : ''}><span class="grow"><b>كل الصلاحيات</b><span class="muted xs">تحديد كل الصلاحيات دفعة واحدة</span></span></label>
@@ -862,7 +933,7 @@ function userForm(email = '') {
     refresh();
     const readPerms = () => {
       const on = new Set(caps().filter((x) => x.checked).map((x) => x.value));
-      return { view: on.has('view'), reports: on.has('reports'), addClient: on.has('addClient'), kinds: ['qty', 'receipt'].filter((k) => on.has(k)),
+      return { view: on.has('view'), reports: on.has('reports'), addClient: on.has('addClient'), editClient: on.has('editClient'), kinds: ['qty', 'receipt'].filter((k) => on.has(k)),
         back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) };
     };
     f.oninput = () => { err.hidden = true; };
@@ -872,7 +943,7 @@ function userForm(email = '') {
       if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
       if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
       const perms = readPerms();
-      if (!perms.view && !perms.reports && !perms.kinds.length && !perms.addClient) return fail('اختر صلاحية واحدة على الأقل.');
+      if (!perms.view && !perms.reports && !perms.kinds.length && !perms.addClient && !perms.editClient) return fail('اختر صلاحية واحدة على الأقل.');
       const text = acct.capsText(perms) + (perms.kinds.length ? `\n${limitsText(perms)}` : '');
       if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحيات: ${text}\n\nسيرى بيانات دفترك عند دخوله بهذا البريد.`, 'إضافة'))) return;
       run(mail, perms, editing ? 'حُدّثت الصلاحيات' : 'أُضيف المستخدم ✓');
@@ -1077,6 +1148,81 @@ function actionMenu(items) {
   });
 }
 
+/**
+ * ترتيب قائمة يدوياً: سحب من المقبض، أو السهمان، أو كتابة رقم الموضع.
+ * عند النقل تتحرك الصفوف المجاورة لا الصف نفسه، فلا ينقطع السحب باللمس ولا يضيع التركيز.
+ */
+function orderSheet(title, items, onSave) {
+  sheet(`<div class="form">
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>${esc(title)}</b><button type="button" class="nav-btn strong" data-save>حفظ</button></div>
+    <p class="foot">اسحب من العلامة ${icon('grip', 14)}، أو استخدم السهمين، أو اكتب رقم الموضع الجديد.</p>
+    <div class="group order-list">${items.map((x) => `<div class="row static" data-id="${esc(x.id)}">
+      <span class="order-grip" aria-hidden="true">${icon('grip', 20)}</span>
+      <span class="grow title">${esc(x.name)}</span>
+      <input class="order-no" inputmode="numeric" autocomplete="off" aria-label="موضع ${esc(x.name)}">
+      <button type="button" class="order-btn" data-step="-1" aria-label="نقل ${esc(x.name)} لأعلى">${icon('up', 20)}</button>
+      <button type="button" class="order-btn" data-step="1" aria-label="نقل ${esc(x.name)} لأسفل">${icon('down', 20)}</button></div>`).join('')}</div></div>`, (w, close) => {
+    const list = $('.order-list', w), box = $('.sheet', w), rows = () => [...list.children];
+    const number = () => rows().forEach((r, i, a) => {
+      $('.order-no', r).value = num(i + 1);
+      $('[data-step="-1"]', r).disabled = !i; $('[data-step="1"]', r).disabled = i === a.length - 1;
+    });
+    const moveTo = (row, to) => {
+      for (let i = rows().indexOf(row); i < to && row.nextElementSibling; i++) row.before(row.nextElementSibling);
+      for (let i = rows().indexOf(row); i > to && row.previousElementSibling; i--) row.after(row.previousElementSibling);
+      number();
+    };
+    number();
+    list.onclick = (e) => {
+      const b = e.target.closest('[data-step]');
+      if (b) { const r = b.closest('.row'); moveTo(r, rows().indexOf(r) + Number(b.dataset.step)); }
+    };
+    list.onchange = (e) => {
+      const r = e.target.closest('.row'), n = parseNumber(e.target.value);
+      if (!n) { number(); return; }
+      moveTo(r, Math.min(Math.max(Math.round(n), 1), rows().length) - 1);
+      r.scrollIntoView({ block: 'center' });
+    };
+    let droppedAt = -1e9;
+    list.onpointerdown = (e) => {
+      const grip = e.target.closest('.order-grip');
+      if (!grip || e.button) return;
+      e.preventDefault();
+      const row = grip.closest('.row'), id = e.pointerId;
+      let y = e.clientY, on = true;
+      const mid = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+      const place = () => {
+        while (row.nextElementSibling && y > mid(row.nextElementSibling)) row.before(row.nextElementSibling);
+        while (row.previousElementSibling && y < mid(row.previousElementSibling)) row.after(row.previousElementSibling);
+      };
+      const tick = () => {   // قرب الحافة: تتحرك القائمة مع السحب
+        if (!on) return;
+        const r = box.getBoundingClientRect();
+        const d = y < r.top + 90 ? -8 : y > r.bottom - 60 ? 8 : 0;
+        if (d) { box.scrollTop += d; place(); }
+        requestAnimationFrame(tick);
+      };
+      const move = (ev) => { if (ev.pointerId === id) { y = ev.clientY; place(); } };
+      const end = (ev) => {
+        if (ev.pointerId !== id) return;
+        on = false; droppedAt = performance.now(); row.classList.remove('dragging'); number();
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+      };
+      row.classList.add('dragging');
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+      requestAnimationFrame(tick);
+    };
+    // إفلات الصف خارج النافذة لا يُحسب ضغطة إغلاق
+    w.addEventListener('click', (e) => { if (e.target === w && performance.now() - droppedAt < 100) e.stopImmediatePropagation(); }, true);
+    $('[data-close]', w).onclick = close;
+    $('[data-save]', w).onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try { await onSave(rows().map((r) => r.dataset.id)); close(); toast('حُفظ الترتيب', 'ok'); }
+      catch (x) { $('[data-save]', w).disabled = false; toast(x.message || String(x), 'bad'); }
+    };
+  });
+}
+
 export function toast(msg, tone = '') {
   const t = document.createElement('div');
   t.className = `toast ${tone}`; t.textContent = msg;
@@ -1088,8 +1234,8 @@ export function toast(msg, tone = '') {
 function clientForm(client) {
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>${client ? 'تعديل العميل' : 'عميل جديد'}</b><button class="nav-btn strong">حفظ</button></div>
-    <div class="group"><label class="field col"><span>الاسم</span><input name="name" required autocomplete="name" value="${esc(client?.name)}"></label></div>
-    <div class="group"><label class="field col"><span>ملاحظات</span><textarea name="notes" rows="3">${esc(client?.notes)}</textarea></label></div>
+    <div class="group"><label class="field col"><span>الاسم</span><input name="name" required maxlength="200" autocomplete="name" value="${esc(client?.name)}"></label></div>
+    <div class="group"><label class="field col"><span>ملاحظات</span><textarea name="notes" rows="3" maxlength="5000">${esc(client?.notes)}</textarea></label></div>
     <p class="err" hidden></p></form>`, (w, close) => {
     const f = $('form', w), el = f.elements;   // f.name محجوز لاسم النموذج نفسه
     $('[data-close]', w).onclick = close;
@@ -1109,9 +1255,7 @@ function clientForm(client) {
         return;
       }
       const name = el['name'].value.replace(/\s+/g, ' ').trim();
-      const sure = client
-        ? await confirmBox('حفظ التعديل؟', `سيُستبدل الاسم والملاحظات بالبيانات الجديدة، ولا يمكن الرجوع للبيانات القديمة.\nبعد الحفظ يُقفل العميل من جديد، وأي تعديل آخر يحتاج طلباً جديداً ينتظر 48 ساعة.`, 'حفظ التعديل', true)
-        : await confirmBox(`إنشاء العميل «${name}»؟`, `تأكد من الاسم قبل الإنشاء.\n🔒 بعد الإنشاء لا يمكن تعديل بيانات العميل أو حذفه إلا بطلب، ويصبح متاحاً بعد 48 ساعة من الطلب.`, 'إنشاء العميل');
+      const sure = client || await confirmBox(`إنشاء العميل «${name}»؟`, 'تأكد من الاسم قبل الإنشاء.', 'إنشاء العميل');   // التعديل يُحفظ فوراً
       if (!sure) return;
       let id;
       try { id = await db.saveClient({ id: client?.id, name, notes: el['notes'].value, by: acct.current()?.email || '' }); }
@@ -1119,6 +1263,39 @@ function clientForm(client) {
       close();
       if (!client) { go(`#/c/${encodeURIComponent(id)}`); toast('أُنشئ العميل', 'ok'); }
       else toast('حُفظ التعديل', 'ok');
+    };
+  });
+}
+
+/** بريد العميل: من يدخل به يرى كشف هذا العميل فقط. */
+function clientEmailForm(c) {
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>بريد العميل</b><button class="nav-btn strong">حفظ</button></div>
+    <div class="group"><label class="field col"><span>بريد Google للعميل «${esc(c.name)}»</span><input name="email" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" autocapitalize="off" value="${esc(c.email)}"></label></div>
+    <div class="group"><label class="row radio"><input type="checkbox" name="showNotes" ${c.showNotes ? 'checked' : ''}><span class="grow">إظهار ملاحظات القيود له<span class="muted xs">الملاحظة المكتوبة داخل كل قيد أو سند</span></span></label></div>
+    <p class="foot">يدخل العميل إلى التطبيق بهذا البريد، فيرى قيوده وسنداته ومجاميعه للعرض فقط. لا يرى عملاءك الآخرين، ولا ملاحظاتك عنه، ولا من سجّل القيد.</p>
+    <p class="err" hidden></p>
+    ${c.email ? `<div class="group"><button type="button" class="row danger" data-stop>${icon('x', 18)}<span class="grow">إيقاف عرض الحساب للعميل</span></button></div>` : ''}</form>`, (w, close) => {
+    const f = $('form', w), el = f.elements, er = $('.err', w);
+    const fail = (m) => { er.textContent = m; er.hidden = false; };
+    $('[data-close]', w).onclick = close;
+    if (!c.email) setTimeout(() => el.email.focus(), 300);
+    f.oninput = () => { er.hidden = true; };
+    const save = async (mail, msg) => {
+      try { await db.setClientEmail(c.id, mail, el.showNotes.checked); close(); toast(navigator.onLine ? msg : `${msg}. يُطبَّق عند عودة الإنترنت`, 'ok'); }
+      catch (e) { fail(e.message); }
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const mail = el.email.value.trim().toLowerCase();
+      if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
+      if (mail === acct.current()?.email) return fail('هذا بريدك أنت. اكتب بريد العميل.');
+      const other = data.clients.find((x) => x.id !== c.id && x.email === mail);
+      if (mail !== c.email && !(await confirmBox('عرض الحساب لهذا البريد؟', `${mail}\n\nصاحب هذا البريد سيرى كل حركات «${c.name}». تأكد من كتابته صحيحاً.${other ? `\nالبريد نفسه مضاف للعميل «${other.name}»، وسيرى الحسابين.` : ''}`, 'نعم، اعرضه له'))) return;
+      save(mail, 'حُفظ بريد العميل');
+    };
+    if ($('[data-stop]', w)) $('[data-stop]', w).onclick = async () => {
+      if (await confirmBox('إيقاف العرض؟', `لن يرى ${c.email} حساب «${c.name}» بعد الآن.`, 'إيقاف', true)) save('', 'أُوقف العرض');
     };
   });
 }
@@ -1412,26 +1589,22 @@ async function pinForgot() {
   try { auth.signIn({ chooseAccount: true }); } catch (e) { toast(e.message, 'bad'); }
 }
 
-// ---------------------------------------------------------------- طلبات تعديل/حذف العميل (48 ساعة)
+// ---------------------------------------------------------------- طلب حذف العميل (48 ساعة)
 const fmtLeft = (ms) => {
   const total = Math.ceil(ms / 60e3), h = Math.floor(total / 60), m = total % 60;
   return h ? `${num(h)} ساعة${m ? ` و${num(m)} دقيقة` : ''}` : `${num(Math.max(1, m))} دقيقة`;
 };
 
-async function requestChange(c, type) {
+async function requestDelete(c) {
   const n = data.entries.filter((e) => e.clientId === c.id).length;
-  const ok = type === 'delete'
-    ? await confirmBox(`طلب حذف «${c.name}»؟`,
-      `⚠️ تحذير: بعد انتهاء المهلة يمكنك حذف العميل وكل قيوده (${num(n)} قيد) نهائياً، وتُفقد هذه البيانات ولا يمكن استعادتها.\nيصبح الحذف متاحاً بعد 48 ساعة من الآن، ويمكنك إلغاء الطلب قبل ذلك.`, 'تقديم الطلب', true)
-    : await confirmBox(`طلب تعديل بيانات «${c.name}»؟`,
-      `يصبح تعديل الاسم والملاحظات متاحاً بعد 48 ساعة من الآن.\n⚠️ التعديل يستبدل البيانات الحالية ولا يمكن الرجوع للبيانات القديمة. يمكنك إلغاء الطلب قبل انتهاء المهلة.`, 'تقديم الطلب');
-  if (!ok) return;
-  await db.requestChange(c.id, type);
+  if (!(await confirmBox(`طلب حذف «${c.name}»؟`,
+    `⚠️ تحذير: بعد انتهاء المهلة يمكنك حذف العميل وكل قيوده (${num(n)} قيد) نهائياً، وتُفقد هذه البيانات ولا يمكن استعادتها.\nيصبح الحذف متاحاً بعد 48 ساعة من الآن، ويمكنك إلغاء الطلب قبل ذلك.`, 'تقديم الطلب', true))) return;
+  await db.requestDelete(c.id);
   toast(`قُدّم الطلب — متاح بعد 48 ساعة`, 'ok');
 }
 
 async function cancelChange(c) {
-  if (!(await confirmBox('إلغاء الطلب؟', 'إذا احتجت التعديل أو الحذف لاحقاً ستبدأ مهلة 48 ساعة جديدة.', 'إلغاء الطلب'))) return;
+  if (!(await confirmBox('إلغاء الطلب؟', 'إذا احتجت الحذف لاحقاً ستبدأ مهلة 48 ساعة جديدة.', 'إلغاء الطلب'))) return;
   await db.cancelChange(c.id);
   toast('أُلغي الطلب');
 }
@@ -1444,18 +1617,16 @@ async function deleteClientNow(c) {
 
 /** شريط الطلب القائم في صفحة العميل (مع عدّاد تنازلي). */
 function requestBanner(c) {
-  const r = c.lockReq;
+  const r = db.deleteReq(c);
   if (!r) return '';
-  const left = db.changeLeft(c), what = r.type === 'edit' ? 'تعديل البيانات' : 'حذف العميل';
+  const left = db.changeLeft(c);
   return left > 0
-    ? `<div class="req-note">${icon('hourglass', 18)}<div><b>طلب ${what} قيد الانتظار</b><br>
+    ? `<div class="req-note">${icon('hourglass', 18)}<div><b>طلب حذف العميل قيد الانتظار</b><br>
         <span class="sm">يصبح متاحاً بعد <b data-until="${r.at + db.CHANGE_WAIT}">${fmtLeft(left)}</b>.</span>
         <div class="actions"><button class="btn" data-act="reqCancel" data-id="${c.id}">إلغاء الطلب</button></div></div></div>`
-    : `<div class="req-note ready">${icon('alert', 18)}<div><b>طلب ${what} متاح الآن</b><br>
-        <span class="sm">${r.type === 'edit' ? 'يمكنك تعديل الاسم والملاحظات مرة واحدة.' : '⚠️ الحذف نهائي وتُفقد كل بيانات العميل وقيوده.'}</span>
-        <div class="actions">${r.type === 'edit'
-          ? `<button class="btn primary" data-act="reqEdit" data-id="${c.id}">تعديل البيانات</button>`
-          : `<button class="btn danger" data-act="reqDelete" data-id="${c.id}">حذف العميل نهائياً</button>`}
+    : `<div class="req-note ready">${icon('alert', 18)}<div><b>طلب حذف العميل متاح الآن</b><br>
+        <span class="sm">⚠️ الحذف نهائي وتُفقد كل بيانات العميل وقيوده.</span>
+        <div class="actions"><button class="btn danger" data-act="reqDelete" data-id="${c.id}">حذف العميل نهائياً</button>
           <button class="btn" data-act="reqCancel" data-id="${c.id}">إلغاء الطلب</button></div></div></div>`;
 }
 // تحديث العدّاد كل دقيقة، وإعادة العرض عند انتهاء المهلة.
@@ -1605,31 +1776,33 @@ const actions = {
     if (!shared()) cloud.sharedWithMe().then(render).catch(() => {});
     toast(cloud.STATUS[cloud.state.status][0], cloud.state.status === 'ok' ? 'ok' : '');
   },
-  sortMenu: () => actionMenu(Object.entries(SORTS).map(([v, l]) => ({
-    label: `${ui.sort === v ? '✓ ' : ''}${l}`, run: () => { ui.sort = v; render(); },
-  }))),
-  seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); },
+  sortMenu: () => {
+    const pick = async (v) => { settings.clientSort = v; await render(); window.scrollTo(0, 0); };
+    actionMenu([
+      ...Object.entries(SORTS).filter(([v]) => v !== 'manual' || hasOrder()).map(([v, l]) => ({ label: `${clientSort() === v ? '✓ ' : ''}${l}`, run: () => pick(v) })),
+      ...(can.manage && data.clients.length > 1 ? [{ label: 'نقل العملاء يدوياً…', icon: 'sort', run: () => orderSheet('ترتيب العملاء',
+        sortedClients().map((c) => ({ id: c.id, name: c.name })), async (ids) => { await db.setClientOrder(ids); await pick('manual'); }) }] : []),
+    ]);
+  },
+  seg: (el) => { ui[el.dataset.key] = el.dataset.val; render(); if (['filter', 'period'].includes(el.dataset.key)) window.scrollTo(0, 0); },
   newEntry: (el) => entryForm(el.dataset.id ? data.byId.get(el.dataset.id) : null, el.dataset.kind || 'qty'),
   ledgerMenu: () => actionMenu([
     ...(shared() ? [{ label: 'دفتري', icon: 'user', run: () => switchLedger('') }] : []),
     ...cloud.sharedCached().filter((x) => x.id !== shared()?.id).map((x) => ({ label: `دفتر ${x.ownerName || x.ownerEmail}`, icon: 'book', run: () => switchLedger(x.id) })),
   ]),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(data.byId.get(e.clientId), e); },
+  clientEmail: (el) => { const c = data.byId.get(el.dataset.id); if (c) clientEmailForm(c); },
   clientMenu: (el) => {
     const c = data.byId.get(el.dataset.id);
-    const r = c.lockReq;
-    const items = !r ? [
-      { label: 'طلب تعديل البيانات', icon: 'edit', run: () => requestChange(c, 'edit') },
-      { label: 'طلب حذف العميل', icon: 'trash', danger: true, run: () => requestChange(c, 'delete') },
-    ] : [
-      ...(db.changeLeft(c) === 0 ? [r.type === 'edit'
-        ? { label: 'تعديل البيانات الآن', icon: 'edit', run: () => clientForm(c) }
-        : { label: 'حذف العميل نهائياً', icon: 'trash', danger: true, run: () => deleteClientNow(c) }] : []),
-      { label: `إلغاء طلب ${r.type === 'edit' ? 'التعديل' : 'الحذف'}`, icon: 'x', run: () => cancelChange(c) },
-    ];
-    actionMenu(items);
+    actionMenu([
+      { label: 'تعديل البيانات', icon: 'edit', run: () => clientForm(c) },
+      ...(!db.deleteReq(c) ? [{ label: 'طلب حذف العميل', icon: 'trash', danger: true, run: () => requestDelete(c) }] : [
+        ...(db.changeLeft(c) === 0 ? [{ label: 'حذف العميل نهائياً', icon: 'trash', danger: true, run: () => deleteClientNow(c) }] : []),
+        { label: 'إلغاء طلب الحذف', icon: 'x', run: () => cancelChange(c) },
+      ]),
+    ]);
   },
-  reqEdit: (el) => clientForm(data.byId.get(el.dataset.id)),
+  editClient: (el) => clientForm(data.byId.get(el.dataset.id)),
   reqDelete: (el) => deleteClientNow(data.byId.get(el.dataset.id)),
   reqCancel: (el) => cancelChange(data.byId.get(el.dataset.id)),
   shareImage: (el) => shareReportImage(el.dataset.id || '').catch((e) => toast('تعذّر إنشاء الصورة: ' + e.message, 'bad')),
@@ -1728,7 +1901,7 @@ document.addEventListener('change', (e) => {
   changeActions[el?.dataset.act]?.(el);
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'search') { ui.search = e.target.value; renderClientList(); }
+  if (e.target.id === 'search') { ui.search = e.target.value; renderClientList(); window.scrollTo(0, 0); }
 });
 
 // ---------------------------------------------------------------- شاشة الدخول
@@ -1803,7 +1976,8 @@ async function boot() {
   cloud.start({
     revoked: (msg) => { acct.setLedger(null); toast(msg, 'bad'); setTimeout(() => { location.hash = '#/'; location.reload(); }, 2500); },
     roleChanged: () => render(),
-    editRejected: () => toast('لم يقبل الخادم التعديل، وعاد القيد كما كان', 'bad'),
+    statementsChanged: () => render(),
+    editRejected: () => toast('لم يقبل الخادم التعديل، وعادت البيانات كما كانت', 'bad'),
   });
   if (cloud.configured() && navigator.onLine) cloud.sharedWithMe().then(() => { if (route().name === 'home' || route().name === 'settings') render(); }).catch(() => {});
   db.onChange(() => render());

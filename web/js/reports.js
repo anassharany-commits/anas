@@ -88,3 +88,14 @@ export function label(s, period, short = false) {
   const o = { day: 'numeric', month: 'short' };
   return short ? start.toLocaleDateString(loc, o) : `${start.toLocaleDateString(loc, o)} – ${last.toLocaleDateString(loc, o)}`;
 }
+
+/** ترتيب العملاء: name أبجدي · recent آخر حركة · count/qty/amount الأعلى أولاً · manual ترتيب المالك (والجديد في الآخر). */
+export function sortClients(clients, entries, by) {
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
+  if (by === 'manual') return [...clients].sort((a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || byName(a, b));
+  const val = { count: () => 1, qty: (e) => e.qty || 0, amount: (e) => (isCredit(e) ? 0 : e.amount || 0), recent: (e) => e.createdAt || 0 }[by];
+  if (!val) return [...clients].sort(byName);
+  const m = new Map();
+  for (const e of entries) m.set(e.clientId, by === 'recent' ? Math.max(m.get(e.clientId) || 0, val(e)) : (m.get(e.clientId) || 0) + val(e));
+  return [...clients].sort((a, b) => (m.get(b.id) || 0) - (m.get(a.id) || 0) || byName(a, b));
+}

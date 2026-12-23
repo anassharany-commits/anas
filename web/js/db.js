@@ -167,9 +167,13 @@ export async function entriesFor(clientId) {
  * ويوحّد (أ إ آ ← ا) و(ى ← ي) و(ة ← ه). فـ«مؤسسة  النور» و«مؤسسه النور» اسم واحد.
  */
 export const nameKey = (s) => String(s ?? '').normalize('NFKC').toLowerCase()
-  .replace(/[ً-ٰٟـ]/g, '')
+  .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
   .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
   .replace(/\s+/g, ' ').trim();
+
+/** مفتاح البحث: مثل nameKey، ويتجاهل الهمزة أينما كانت (ؤ ئ ء) ويوحّد الأرقام ٠-٩ مع 0-9. */
+export const searchKey = (s) => nameKey(String(s ?? '').replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x0660))
+  .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ء/g, '');
 
 export class DuplicateNameError extends Error {
   constructor(existing) { super(`يوجد عميل بنفس الاسم: «${existing}»`); this.existing = existing; }
@@ -181,18 +185,19 @@ export async function duplicateName(name, exceptId) {
   return (await allClients()).find((c) => c.id !== exceptId && nameKey(c.name) === k)?.name ?? null;
 }
 
-// ---- حماية العميل: التعديل والحذف بطلب ينتظر 48 ساعة ----
+// ---- حماية العميل: الحذف بطلب ينتظر 48 ساعة (التعديل فوري) ----
 export const CHANGE_WAIT = 48 * 3600 * 1000;
-/** الوقت المتبقي (ms) حتى يصبح الطلب متاحاً، أو 0 إن كان جاهزاً. */
-export const changeLeft = (c) => (c?.lockReq ? Math.max(0, c.lockReq.at + CHANGE_WAIT - Date.now()) : Infinity);
-export const changeReady = (c, type) => c?.lockReq?.type === type && changeLeft(c) === 0;
+/** طلب الحذف القائم. طلبات التعديل القديمة أُلغيت، فتُهمل حيث وُجدت. */
+export const deleteReq = (c) => (c?.lockReq?.type === 'delete' ? c.lockReq : null);
+/** الوقت المتبقي (ms) حتى يصبح الحذف متاحاً، أو 0 إن كان جاهزاً. */
+export const changeLeft = (c) => (deleteReq(c) ? Math.max(0, c.lockReq.at + CHANGE_WAIT - Date.now()) : Infinity);
 
-/** تقديم طلب تعديل أو حذف (طلب واحد فقط في كل مرة). */
-export function requestChange(id, type) {
+/** تقديم طلب حذف العميل. */
+export function requestDelete(id) {
   mustManage();
   return write(['clients'], (tx) => {
     const s = tx.objectStore('clients');
-    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c && !c.lockReq) { s.put({ ...c, lockReq: { type, at: Date.now() } }); queue(tx, 'clients', id); } };
+    s.get(id).onsuccess = (e) => { const c = e.target.result; if (c && !deleteReq(c)) { s.put({ ...c, lockReq: { type: 'delete', at: Date.now() } }); queue(tx, 'clients', id); } };
   });
 }
 export function cancelChange(id) {
@@ -203,13 +208,11 @@ export function cancelChange(id) {
   });
 }
 
-/** إنشاء عميل جديد، أو تعديله إذا كان طلب التعديل جاهزاً (بعد 48 ساعة). */
+/** إنشاء عميل جديد، أو تعديل اسمه وملاحظاته فوراً. */
 export async function saveClient({ id, name, notes = '', by = '' }) {
-  if (id) mustManage();
-  else if (!can.addClient) throw new Error(NO_PERMISSION);
+  if (id ? !can.editClient : !can.addClient) throw new Error(NO_PERMISSION);
   const phone = '';
   name = name.replace(/\s+/g, ' ').trim();
-  if (id && !changeReady(await getClient(id), 'edit')) throw new Error('تعديل بيانات العميل يحتاج طلباً ينتظر 48 ساعة.');
   const dup = await duplicateName(name, id);
   if (dup) throw new DuplicateNameError(dup);
   return write(['clients'], (tx) => {
@@ -219,9 +222,9 @@ export async function saveClient({ id, name, notes = '', by = '' }) {
     if (id) {
       store.get(id).onsuccess = (e) => {
         const c = e.target.result;
-        if (!c) return;
-        const { lockReq, ...rest } = c;   // الطلب يُستهلك بعد التعديل
-        store.put({ ...rest, name, phone, notes: notes.trim(), updatedAt: now });
+        if (!c || (c.name === name && (c.notes || '') === notes.trim())) return;
+        const { lockReq, ...rest } = c;
+        store.put({ ...rest, ...(deleteReq(c) ? { lockReq } : {}), name, phone, notes: notes.trim(), updatedAt: now });
         queue(tx, 'clients', id);
       };
     } else {
@@ -229,6 +232,35 @@ export async function saveClient({ id, name, notes = '', by = '' }) {
       queue(tx, 'clients', cid);
     }
     return cid;
+  });
+}
+/** بريد العميل ليرى كشف حسابه (email فارغ = إيقاف). showNotes: إظهار ملاحظات القيود له. */
+export function setClientEmail(id, email, showNotes = false) {
+  mustManage();
+  return write(['clients'], (tx) => {
+    const s = tx.objectStore('clients');
+    s.get(id).onsuccess = (ev) => {
+      const c = ev.target.result;
+      if (!c) return;
+      const { email: _e, showNotes: _n, ...rest } = c;
+      s.put({ ...rest, ...(email ? { email, showNotes: !!showNotes } : {}) });
+      queue(tx, 'clients', id);
+    };
+  });
+}
+/** ترتيب المالك اليدوي للعملاء: ids بالترتيب الجديد. يُكتب ما تغيّر موضعه فقط، ولا يُعد تعديلاً لبيانات العميل. */
+export function setClientOrder(ids) {
+  mustManage();
+  return write(['clients'], (tx) => {
+    const s = tx.objectStore('clients');
+    ids.forEach((id, order) => {
+      s.get(id).onsuccess = (ev) => {
+        const c = ev.target.result;
+        if (!c || c.order === order) return;
+        s.put({ ...c, order });
+        queue(tx, 'clients', id);
+      };
+    });
   });
 }
 /** سجل الحذف: نسخة من القيد كما كان، مع اسم العميل ووقت الحذف. لا يُمسح أبداً. */
@@ -241,7 +273,7 @@ const logDeleted = (tx, entry, clientName, now, reason) => {
 /** حذف العميل وكل قيوده (يتطلب طلب حذف جاهزاً)، مع تسجيل كل قيد محذوف. */
 export async function deleteClient(id) {
   mustManage();
-  if (!changeReady(await getClient(id), 'delete')) throw new Error('حذف العميل يحتاج طلباً ينتظر 48 ساعة.');
+  if (changeLeft(await getClient(id)) > 0) throw new Error('حذف العميل يحتاج طلباً ينتظر 48 ساعة.');
   return write(['clients', 'entries', 'deleted'], (tx) => {
     const now = Date.now();
     tx.objectStore('clients').get(id).onsuccess = (ev) => {
@@ -423,7 +455,8 @@ export async function makeSnapshot(only = null) {
       .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
       .map((c) => ({
         id: c.id.toUpperCase(), name: c.name, phone: '', notes: c.notes,   // الحقل باقٍ فارغاً للتوافق مع صيغة النسخة
-        ...(c.lockReq ? { changeRequest: { type: c.lockReq.type, requestedAt: iso(c.lockReq.at) } } : {}),
+        ...(c.order != null ? { order: c.order } : {}),
+        ...(deleteReq(c) ? { changeRequest: { type: 'delete', requestedAt: iso(c.lockReq.at) } } : {}),
         createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt),
         entries: byClient.get(c.id)
           .sort((a, b) => (a.date + a.createdAt).localeCompare(b.date + b.createdAt))
@@ -468,6 +501,10 @@ export async function restoreSnapshot(snapshot) {
   validateSnapshot(snapshot);
   const deletedIds = new Set((await allDeleted()).map((d) => d.id));
   const [oldClients, oldEntries] = await Promise.all([allClients(), allEntries()]);
+  // بريد العميل ليس في النسخ (قد تُرسل لغيرك): يبقى لمن له بريد الآن.
+  const mails = new Map(oldClients.filter((c) => c.email).map((c) => [c.id, { email: c.email, showNotes: !!c.showNotes }]));
+  // نسخة أقدم بلا أي ترتيب: يبقى الترتيب الحالي
+  const orders = new Map(snapshot.clients.some((c) => c.order != null) ? [] : oldClients.map((c) => [c.id, c.order]));
   return write(['clients', 'entries', 'deleted'], (tx) => {
     const cs = tx.objectStore('clients'), es = tx.objectStore('entries'), ds = tx.objectStore('deleted');
     // المزامنة: كل ما كان قبل الاستعادة وكل ما بعدها يُرفع (الغائب يُرفع كمحذوف).
@@ -485,9 +522,10 @@ export async function restoreSnapshot(snapshot) {
     cs.clear(); es.clear();
     for (const c of snapshot.clients) {
       const cid = String(c.id).toLowerCase();
-      const req = c.changeRequest && Date.parse(c.changeRequest.requestedAt) ? { lockReq: { type: c.changeRequest.type === 'delete' ? 'delete' : 'edit', at: Date.parse(c.changeRequest.requestedAt) } } : {};
+      const req = c.changeRequest?.type === 'delete' && Date.parse(c.changeRequest.requestedAt) ? { lockReq: { type: 'delete', at: Date.parse(c.changeRequest.requestedAt) } } : {};
+      const order = c.order ?? orders.get(cid);
       queue(tx, 'clients', cid);
-      cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '', ...req,
+      cs.put({ id: cid, name: c.name ?? '', phone: '', notes: c.notes ?? '', ...(order != null ? { order: Number(order) || 0 } : {}), ...req, ...(mails.get(cid) || {}),
         createdAt: Date.parse(c.createdAt) || Date.now(), updatedAt: Date.parse(c.updatedAt) || Date.now() });
       for (const e of c.entries ?? []) {
         if (deletedIds.has(String(e.id).toLowerCase())) continue;

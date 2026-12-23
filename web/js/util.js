@@ -18,6 +18,8 @@ export const settings = {
   set notify(v) { localStorage.setItem('set.notify', v ? '1' : '0'); },
   get digits() { return localStorage.getItem('set.digits') || 'latn'; }, // latn | arab
   set digits(v) { localStorage.setItem('set.digits', v); },
+  get clientSort() { return localStorage.getItem('set.clientSort') || 'name'; },   // ترتيب العملاء على هذا الجهاز
+  set clientSort(v) { localStorage.setItem('set.clientSort', v); },
   get weekStart() { return Number(localStorage.getItem('set.weekStart') ?? 6); }, // 6 = السبت
   set weekStart(v) { localStorage.setItem('set.weekStart', String(v)); },
 };

@@ -43,7 +43,8 @@ export const CAPS = {
   view: ['عرض العملاء والقيود', 'يرى العملاء وكل قيودهم وسنداتهم. بدونها يرى من يضيف بيانات آخر 30 يوماً فقط.'],
   qty: ['إضافة قيد (كمية)', 'يسجّل قيوداً جديدة بالكمية، ويعدّل ما سجّله بنفسه.'],
   receipt: ['إضافة سند صرف (مبلغ)', 'يسجّل سندات الصرف (المبالغ المسلّمة للعميل)، ويعدّل ما سجّله بنفسه.'],
-  addClient: ['إضافة عميل', 'يضيف عملاء جدداً، دون تعديلهم أو حذفهم.'],
+  addClient: ['إضافة عميل', 'يضيف عملاء جدداً، دون حذفهم.'],
+  editClient: ['تعديل بيانات العملاء', 'يعدّل اسم أي عميل وملاحظاته فوراً، دون حذفه.'],
   reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
 export const ledger = () => read(key('ledger.active'), null);
@@ -55,18 +56,20 @@ export const role = () => ledger()?.role || 'owner';
 const owner = () => role() === 'owner';
 export const can = {
   /** صفحة العملاء: للعرض أو لاختيار العميل عند الإضافة. */
-  get clients() { return owner() || perms().view || perms().kinds.length > 0 || perms().addClient; },
+  get clients() { return owner() || perms().view || perms().kinds.length > 0 || perms().addClient || perms().editClient; },
   /** رؤية كل القيود والسندات. من يضيف فقط (بلا «عرض») يرى آخر 30 يوماً (انظر viewSince). */
   get viewEntries() { return owner() || perms().view; },
-  /** إضافة عميل جديد (المالك، أو مستخدم مُنح الصلاحية). التعديل والحذف للمالك وحده. */
+  /** إضافة عميل جديد (المالك، أو مستخدم مُنح الصلاحية). الحذف للمالك وحده. */
   get addClient() { return owner() || (role() === 'entry' && perms().addClient); },
+  /** تعديل اسم العميل وملاحظاته (المالك، أو مستخدم مُنح الصلاحية). */
+  get editClient() { return owner() || (role() === 'entry' && perms().editClient); },
   get reports() { return owner() || perms().reports; },
   get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
   /** إضافة نوع معيّن: qty (قيد كمية) أو receipt (سند صرف). «له» القديم (credit) يتبع صلاحية السندات. */
   addKind(kind) { return this.addEntry && perms().kinds.includes(kind === 'credit' ? 'receipt' : kind); },
   /** تعديل قيد أو سند: المالك كل القيود، والمستخدم المضاف ما سجّله بنفسه من الأنواع المسموحة له. */
   editEntry(e, kind) { return owner() || (this.addKind(kind) && !!e.by && e.by === current()?.email); },
-  /** إضافة العملاء وتعديلهم وحذفهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
+  /** حذف العملاء وترتيبهم وبريدهم، وحذف القيود، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
   get manage() { return owner(); },
 };
 
@@ -76,8 +79,8 @@ export const KINDS = { qty: 'قيد', receipt: 'سند صرف' };
  * view/reports: عرض العملاء والقيود / التقارير. kinds: ما يضيفه (qty، receipt).
  * back/fwd: الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع للعميل الواحد (-1 = مفتوح).
  */
-export const DEFAULT_PERMS = { view: true, reports: false, addClient: false, kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
-const OWNER_PERMS = { view: true, reports: true, addClient: true, kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };
+export const DEFAULT_PERMS = { view: true, reports: false, addClient: false, editClient: false, kinds: ['qty', 'receipt'], back: 1, fwd: 1, limit: 5 };
+const OWNER_PERMS = { view: true, reports: true, addClient: true, editClient: true, kinds: ['qty', 'receipt'], back: -1, fwd: -1, limit: -1 };
 /** من يضيف دون صلاحية «العرض» يرى بيانات آخر هذا العدد من الأيام فقط. */
 export const RECENT_DAYS = 30;
 /** أقدم تاريخ يراه المستخدم في صفحات العملاء (null = كل شيء). */
@@ -95,15 +98,16 @@ export function normPerms(p, r = 'entry') {
     view: typeof p?.view === 'boolean' ? p.view : r !== 'reports',
     reports: typeof p?.reports === 'boolean' ? p.reports : r !== 'entry',
     addClient: r === 'entry' && p?.addClient === true,
+    editClient: r === 'entry' && p?.editClient === true,
     kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd), limit: limit === 0 ? 1 : limit,
   };
 }
-/** role لقواعد الخادم: entry إن كان يضيف شيئاً، وإلا viewer. */
-export const roleFor = (p) => (p.kinds.length || p.addClient ? 'entry' : 'viewer');
+/** role لقواعد الخادم: entry إن كان يضيف أو يعدّل شيئاً، وإلا viewer. */
+export const roleFor = (p) => (p.kinds.length || p.addClient || p.editClient ? 'entry' : 'viewer');
 export const perms = () => (owner() ? OWNER_PERMS : normPerms(ledger()?.perms, role()));
 /** وصف الصلاحيات المختارة. */
 export function capsText(p) {
-  const on = [p.view && 'view', ...p.kinds, p.addClient && 'addClient', p.reports && 'reports'].filter(Boolean);
+  const on = [p.view && 'view', ...p.kinds, p.addClient && 'addClient', p.editClient && 'editClient', p.reports && 'reports'].filter(Boolean);
   if (on.length === Object.keys(CAPS).length) return 'كل الصلاحيات';
   return on.map((k) => CAPS[k][0]).join(' · ') || 'بلا صلاحيات';
 }

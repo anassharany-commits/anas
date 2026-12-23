@@ -364,3 +364,38 @@ button.bar-col { border: 0; background: none; padding: 0; gap: 0; cursor: pointe
 .switch:focus-visible, .quick:focus-visible, .client-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .version { margin-top: 0; }
 @media (max-width: 420px) { .stats3 .stat b.big { font-size: 16px; } }
+
+/* رأس الصفحة ثابت عند النزول (الشريط والعنوان، ومعهما ما يُمرَّر في below)، ويغطي منطقة الساعة في الآيفون */
+.page-head, .home-pin { position: sticky; top: 0; z-index: 5; margin-top: calc(-1 * var(--safe-top)); padding-top: var(--safe-top);
+  background: color-mix(in srgb, var(--bg) 94%, transparent); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+.page-head .nav { position: static; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.home-pin { margin-inline: -16px; padding: var(--safe-top) 16px 4px; }
+.home-pin .home-greet { margin: 0; font-size: 24px; } .home-pin .home-date { margin: 0 0 12px; }
+.home-stmt > *, .pin-more > * { margin-bottom: 8px; } .pin-more > :last-child { margin-bottom: 0; }
+.pin-more { max-width: 720px; margin: 0 auto; padding: 0 16px 10px; }
+.page-head:has(.pin-more) .large-title { font-size: 26px; padding: 0 16px 8px; }
+.pin-more .stat, .home-stmt .stat { padding-block: 8px; } .pin-more .row.static, .home-stmt .row.static { min-height: 40px; padding-block: 6px; }
+/* الشاشات القصيرة: مسافات أصغر حتى يبقى مكان للقائمة */
+@media (max-height: 760px) {
+  .page-head:has(.pin-more) .large-title { font-size: 21px; padding-bottom: 4px; }
+  .pin-more > *, .home-stmt > * { margin-bottom: 6px; }
+  .pin-more .stat, .home-stmt .stat { gap: 0; padding-block: 6px; } .pin-more .stat-part + .stat-part, .home-stmt .stat-part + .stat-part { margin-top: 2px; padding-top: 2px; }
+}
+/* الجوال بالعرض أو نافذة قصيرة جداً: الجزء العلوي يتحرك مع الصفحة وإلا غطّاها */
+@media (max-height: 600px) { .home-pin, .page-head:has(.pin-more) { position: static; } }
+.page-head .search { max-width: 688px; margin: 0 auto; }
+.page-head:has(.search) { padding-bottom: 12px; }
+@media (max-width: 720px) { .page-head .search { margin-inline: 16px; } }
+/* نافذة الترتيب اليدوي */
+.order-list .row { gap: 4px; padding: 4px 8px; min-height: 52px; }
+.sheet-nav + .foot { margin-top: 0; }
+.sheet:has(.order-list) { overflow-anchor: none; }   /* وإلا أعاد المتصفح التمرير للخلف مع كل نقلة */
+.order-list .title { min-width: 0; overflow-wrap: anywhere; }
+.order-list .dragging { background: var(--fill); }
+.order-grip { display: grid; place-items: center; width: 40px; height: 44px; flex: none; color: var(--muted); cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
+.dragging .order-grip { cursor: grabbing; }
+.order-no { width: 44px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px; background: var(--fill); color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; text-align: center; }
+.order-btn { display: grid; place-items: center; width: 38px; height: 44px; flex: none; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+.order-btn:disabled { color: var(--muted); opacity: .35; }
+.sort-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin-inline-start: 8px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--fill); color: var(--accent); font: inherit; cursor: pointer; }
+.home-head { align-items: center; }
