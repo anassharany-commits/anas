@@ -399,3 +399,10 @@ button.bar-col { border: 0; background: none; padding: 0; gap: 0; cursor: pointe
 .order-btn:disabled { color: var(--muted); opacity: .35; }
 .sort-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin-inline-start: 8px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--fill); color: var(--accent); font: inherit; cursor: pointer; }
 .home-head { align-items: center; }
+
+/* تحديد القيود في الكشف الكامل */
+.pick-bar { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 8px; }
+.pick-bar .foot { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-bar .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.pick-dot { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; color: transparent; }
+.row[aria-checked="true"] { background: var(--accent-bg); } .row[aria-checked="true"] .pick-dot { background: var(--accent); border-color: var(--accent); color: #fff; }

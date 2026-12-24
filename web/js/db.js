@@ -407,16 +407,18 @@ export async function updateEntry(id, { date, qty = 0, amount = 0, note = '' }) 
   return true;
 }
 
-/** حذف نهائي: لا يمكن استعادة القيد، ويبقى أثره في سجل الحذف. */
-export function deleteEntry(entry) {
+/** حذف نهائي لقيد أو أكثر دفعة واحدة (كلها أو لا شيء): لا يمكن الاستعادة، ويبقى أثرها في سجل الحذف. */
+export function deleteEntries(entries) {
   mustManage();
   return write(['entries', 'clients', 'deleted'], (tx) => {
     const now = Date.now();
-    tx.objectStore('clients').get(entry.clientId).onsuccess = (ev) => {
-      logDeleted(tx, entry, ev.target.result?.name, now, 'entry');
-      tx.objectStore('entries').delete(entry.id);
-      touchClient(tx, entry.clientId, now);
-    };
+    for (const entry of entries) {
+      tx.objectStore('clients').get(entry.clientId).onsuccess = (ev) => {
+        logDeleted(tx, entry, ev.target.result?.name, now, 'entry');
+        tx.objectStore('entries').delete(entry.id);
+        touchClient(tx, entry.clientId, now);
+      };
+    }
   });
 }
 

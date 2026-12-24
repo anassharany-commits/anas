@@ -14,6 +14,7 @@ const view = $('#view');
 /** ترتيب العملاء: أبجدي افتراضياً ويعود أبجدياً عند كل فتح للتطبيق. */
 const SORTS = { name: 'أبجدي', recent: 'آخر حركة', qty: 'الكمية', amount: 'المبلغ', count: 'عدد القيود', manual: 'ترتيب يدوي' };
 const ui = { search: '', filter: 'month', period: 'week', metric: 'amount', reportClient: '',
+  pick: null,   // وضع التحديد في الكشف الكامل: مجموعة معرّفات القيود المحددة (null = متوقف)
   from: rep.currentRange('month').from, to: today(), day: today() };   // الفترة المحددة: من بداية الشهر حتى اليوم
 let data = { clients: [], entries: [], byId: new Map() };
 let lastRoute = '';
@@ -51,6 +52,7 @@ async function render() {
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
   const views = { home: vHome, clients: vClients, c: vClient, cq: (id) => vStatement(id, 'qty'), cr: (id) => vStatement(id, 'receipt'), reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, my: vMine };
+  if (key !== lastRoute) ui.pick = null;   // الخروج من الكشف يلغي التحديد
   if (r.name !== 'reports') ui.demo = null;   // المعاينة التجريبية تخص صفحة التقارير وحدها
   view.innerHTML = (views[r.name] || vHome)(r.id);
   document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
@@ -60,6 +62,7 @@ async function render() {
   if (r.name === 'clients') renderClientList();
   if (r.name === 'restore') loadCloudList();
   if (r.name === 'users') loadUsers();
+  updatePick();
   updateSyncBadges();
 }
 
@@ -380,13 +383,16 @@ function vStatement(id, kind) {
     run += counted(e); m.items.push({ e, run }); m.sum += counted(e);
   }
   const monthName = (k) => fmtDate(`${k}-01`, { month: 'long', year: 'numeric' });
+  const pick = can.manage && es.length ? ui.pick : null;
+  if (pick) for (const x of pick) if (!es.some((e) => e.id === x)) pick.delete(x);   // حُذف من جهاز آخر أثناء التحديد
   const sections = [...months].reverse().map(([k, m]) => `
     <div class="sec-head"><span>${monthName(k)}</span><b class="mono">${fmt(m.sum)}</b></div>
     <div class="group">${[...m.items].reverse().map(({ e, run: r }) => `
-      <button class="row" data-act="viewEntry" data-id="${e.id}">
+      <button class="row" data-id="${e.id}" ${pick ? `data-act="pickEntry" role="checkbox" aria-checked="${pick.has(e.id)}"` : 'data-act="viewEntry"'}>
         <span class="grow"><span class="title">${fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}${noTag(e)}</span>
           <span class="muted xs">المجموع حتى هنا ${fmt(r)}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
         <b class="mono ${rep.isCredit(e) ? 'muted' : ''}">${rep.isCredit(e) ? 'له ' : ''}${fmt(val(e))}</b>
+        ${pick ? `<span class="pick-dot">${icon('check', 14)}</span>` : ''}
       </button>`).join('')}</div>`).join('');
   const what = isQty ? 'قيود الكمية' : 'سندات الصرف';
   return navBar({ back: [`#/c/${encodeURIComponent(id)}`, c.name], title: what, below: pinMore(`
@@ -395,10 +401,64 @@ function vStatement(id, kind) {
       <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isQty ? 'قيد' : 'سند'}</b></div>
     </div>`) }) + `
   <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
-    <p class="foot" style="margin-top:0">${esc(c.name)}${since ? ` · آخر ${num(acct.RECENT_DAYS)} يوماً حسب صلاحيتك` : ''}</p>
+    <div class="pick-bar"><span class="foot">${esc(c.name)}${since ? ` · آخر ${num(acct.RECENT_DAYS)} يوماً حسب صلاحيتك` : ''}</span>
+      ${pick ? `<button class="chip" data-act="pickAll"></button><button class="chip" data-act="pickCount">تحديد عدد</button>`
+    : can.manage && es.length ? `<button class="chip" data-act="pickOn">${icon('circle-check', 16)} تحديد</button>` : ''}</div>
     ${sections || empty(isQty ? 'box' : 'cash', `لا توجد ${what} لهذا العميل`, '')}
   </div>
-  ${entryBar(c.id)}`;
+  ${pick ? `<div class="bottom-bar"><div class="bar-btns"><button class="btn danger" data-act="pickDelete"></button><button class="btn" data-act="pickOff">إلغاء</button></div></div>` : entryBar(c.id)}`;
+}
+
+/** صفوف الكشف المعروض، من الأحدث إلى الأقدم. */
+const pickRows = () => [...view.querySelectorAll('[data-act="pickEntry"]')];
+/** يحدّث علامات التحديد والأزرار في مكانها دون إعادة رسم الصفحة. */
+function updatePick() {
+  if (!ui.pick) return;
+  const rows = pickRows(), n = ui.pick.size, all = $('[data-act="pickAll"]'), del = $('[data-act="pickDelete"]');
+  if (!all) return;
+  rows.forEach((r) => r.setAttribute('aria-checked', ui.pick.has(r.dataset.id)));
+  all.textContent = n === rows.length ? 'إلغاء تحديد الكل' : 'تحديد الكل';
+  del.disabled = !n;
+  del.innerHTML = `${icon('trash', 20)} حذف (${num(n)})`;
+}
+/** تحديد عدد معيّن من الأحدث أو من الأقدم. */
+function pickCountForm() {
+  const ids = pickRows().map((r) => r.dataset.id);
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>تحديد عدد معيّن</b></div>
+    <div class="group">
+      <label class="field"><span>العدد (من ${num(ids.length)})</span><input name="n" inputmode="numeric" autocomplete="off"></label>
+      <label class="row radio"><span class="grow">من الأحدث</span><input type="radio" name="end" value="new" checked></label>
+      <label class="row radio"><span class="grow">من الأقدم</span><input type="radio" name="end" value="old"></label>
+    </div>
+    <p class="err" role="alert" hidden></p>
+    <div class="form-actions"><button type="submit" class="btn primary">تحديد</button><button type="button" class="btn" data-close>إلغاء</button></div>
+  </form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w);
+    $('[data-close]', w).onclick = close;
+    f.oninput = () => { err.hidden = true; };
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const n = parseNumber(f.n.value);
+      if (!Number.isInteger(n) || n < 1 || n > ids.length) { err.textContent = `اكتب عدداً من ${num(1)} إلى ${num(ids.length)}.`; err.hidden = false; return; }
+      ui.pick = new Set(f.end.value === 'new' ? ids.slice(0, n) : ids.slice(-n));
+      close(); updatePick();
+    };
+    f.n.focus();
+  });
+}
+async function deletePicked() {
+  const list = data.entries.filter((e) => ui.pick?.has(e.id));
+  if (!list.length) return;
+  const qty = db.kindOf(list[0]) === 'qty', what = qty ? 'القيود' : 'السندات', all = list.length === pickRows().length;
+  const sum = list.reduce((s, e) => s + (qty ? Number(e.qty) || 0 : e.amount || 0), 0);
+  const ok = await confirmBox(`حذف ${what} المحددة (${num(list.length)}) نهائياً؟`,
+    `⚠️ ${all ? `ستُحذف كل ${what} المعروضة لهذا العميل، و` : ''}لا يمكن استعادتها بعد الحذف.\n${data.byId.get(list[0].clientId)?.name || ''} · ${qty ? `مجموع الكمية ${num(Math.round(sum * 100) / 100)}` : `مجموع المبالغ ${money(sum)}`}\nسيظهر في التقارير أنها حُذفت مع تفاصيلها.`, `حذف ${num(list.length)} نهائياً`, true);
+  if (!ok) return;
+  try { await db.deleteEntries(list); } catch (e) { toast(e.message, 'bad'); return; }
+  ui.pick = null;
+  await render();
+  toast(`حُذفت ${what} المحددة (${num(list.length)}) نهائياً`);
 }
 
 const seg = (key, opts) => `<div class="seg" role="tablist">${opts.map(([v, l]) =>
@@ -1507,7 +1567,7 @@ function entryView(client, entry) {
       const ok = await confirmBox(`حذف ${what} نهائياً؟`,
         `⚠️ لا يمكن استعادة ${receipt && !credit ? 'هذا السند' : 'هذا القيد'} بعد حذفه.\n${fmtDate(entry.date)} · ${receipt ? `المبلغ ${money(entry.amount)}` : `الكمية ${num(entry.qty)}`}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
       if (!ok) return;
-      await db.deleteEntry(entry);
+      await db.deleteEntries([entry]);
       close();
       toast(`حُذف ${what} نهائياً`);
     };
@@ -1790,6 +1850,12 @@ const actions = {
     ...(shared() ? [{ label: 'دفتري', icon: 'user', run: () => switchLedger('') }] : []),
     ...cloud.sharedCached().filter((x) => x.id !== shared()?.id).map((x) => ({ label: `دفتر ${x.ownerName || x.ownerEmail}`, icon: 'book', run: () => switchLedger(x.id) })),
   ]),
+  pickOn: () => { ui.pick = new Set(); render(); },
+  pickOff: () => { ui.pick = null; render(); },
+  pickEntry: (el) => { const { id } = el.dataset; if (!ui.pick.delete(id)) ui.pick.add(id); updatePick(); },
+  pickAll: () => { const ids = pickRows().map((r) => r.dataset.id); ui.pick = new Set(ui.pick.size === ids.length ? [] : ids); updatePick(); },
+  pickCount: () => pickCountForm(),
+  pickDelete: () => deletePicked(),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(data.byId.get(e.clientId), e); },
   clientEmail: (el) => { const c = data.byId.get(el.dataset.id); if (c) clientEmailForm(c); },
   clientMenu: (el) => {
